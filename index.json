@@ -1,6 +1,6 @@
 {
   "format": "dolphy-plugins-v1",
-  "count": 43,
+  "count": 44,
   "plugins": [
     {
       "id": 16,
@@ -169,6 +169,20 @@
       "download_url": "https://raw.githubusercontent.com/unvoiddd/Dolphy-app-Plugins/main/plugins/dolphy_en_espa_ol/dolphy_en_espa_ol.dolphyplugin",
       "post_url": "https://t.me/c/3966541757/48448",
       "updated_at": "2026-11-25 05:41:52"
+    },
+    {
+      "id": 44,
+      "name": "Dolphy Language",
+      "version": "2.1.0",
+      "author": "@maratichka",
+      "description": {
+        "ru": "Плагин, который позволяет переводить приложение на 30 разных языков мира!",
+        "en": "TRANSLATOR plugin: helps translate all the text in an application into a selected language. 30 languages available."
+      },
+      "file": "plugins/dolphy_language/dolphy_language.dolphyplugin",
+      "download_url": "https://raw.githubusercontent.com/unvoiddd/Dolphy-app-Plugins/main/plugins/dolphy_language/dolphy_language.dolphyplugin",
+      "post_url": "https://t.me/c/3966541757/50086",
+      "updated_at": "2026-12-01 16:44:07"
     },
     {
       "id": 13,
