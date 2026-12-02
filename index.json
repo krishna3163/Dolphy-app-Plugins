@@ -1,6 +1,6 @@
 {
   "format": "dolphy-plugins-v1",
-  "count": 44,
+  "count": 45,
   "plugins": [
     {
       "id": 16,
@@ -267,6 +267,20 @@
       "download_url": "https://raw.githubusercontent.com/unvoiddd/Dolphy-app-Plugins/main/plugins/fast_wifi_bruteforce/fast_wifi_bruteforce.dolphyplugin",
       "post_url": "https://t.me/c/3966541757/40296",
       "updated_at": "2026-10-31 11:02:36"
+    },
+    {
+      "id": 45,
+      "name": "Flappy 3D",
+      "version": "1.1.0",
+      "author": "@Da_koroche",
+      "description": {
+        "ru": "**Что?.. FLAPPY BIRD в 3D?! Да, теперь классика стала объёмной!\n🐤 Flappy 3D — 3D-аркада с динамической сменой дня, заката и ночи, плавной физикой, звуковыми эффектами и сохранением рекордов.\n🌤️ Полетели навстречу новым рекордам!",
+        "en": "**What?.. FLAPPY BIRD in 3D?! The classic just got a new dimension!\n🐤 Flappy 3D — a 3D arcade game with a dynamic day, sunset and night cycle, smooth physics, sound effects and saved high scores.\n🌤️ Fly high and beat your records!"
+      },
+      "file": "plugins/flappy_3d/flappy_3d.dolphyplugin",
+      "download_url": "https://raw.githubusercontent.com/unvoiddd/Dolphy-app-Plugins/main/plugins/flappy_3d/flappy_3d.dolphyplugin",
+      "post_url": "https://t.me/c/3966541757/50204",
+      "updated_at": "2026-12-02 09:44:14"
     },
     {
       "id": 36,
