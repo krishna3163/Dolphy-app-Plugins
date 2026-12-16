@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Интерактивная дверь</title>
+    <style>
+        body {
+            margin: 0;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background-color: #f0f0f0;
+            font-family: Arial, sans-serif;
+        }
+        .container {
+            position: relative;
+            width: 300px;
+            height: 500px;
+        }
+        .door {
+            position: absolute;
+            width: 100px;
+            height: 200px;
+            background-color: #8B4513;
+            border: 5px solid #5D2906;
+            border-radius: 5px;
+            transition: transform 0.5s ease;
+            transform-origin: left center;
+            z-index: 2;
+        }
+        .door-closed {
+            transform: rotateY(0deg);
+        }
+        .door-open {
+            transform: rotateY(-120deg);
+        }
+        .door-handle {
+            position: absolute;
+            width: 10px;
+            height: 10px;
+            background-color: #FFD700;
+            border-radius: 50%;
+            right: 15px;
+            top: 100px;
+            z-index: 3;
+        }
+        .water {
+            position: absolute;
+            width: 0;
+            height: 0;
+            border-left: 10px solid transparent;
+            border-right: 10px solid transparent;
+            border-bottom: 20px solid #4169E1;
+            top: 50px;
+            left: 50%;
+            transform: translateX(-50%);
+            opacity: 0;
+            transition: opacity 0.3s ease, transform 0.3s ease;
+        }
+        .water-visible {
+            opacity: 1;
+            transform: translateX(-50%) translateY(20px);
+        }
+        .controls {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 10px;
+        }
+        button {
+            padding: 8px 16px;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        button:hover {
+            background-color: #45a049;
+        }
+        #water-btn {
+            background-color: #4169E1;
+        }
+        #water-btn:hover {
+            background-color: #3a5bc7;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="door door-closed" id="door">
+            <div class="door-handle"></div>
+        </div>
+        <div class="water" id="water"></div>
+        <div class="controls">
+            <button id="open-btn">Открыть</button>
+            <button id="close-btn">Закрыть</button>
+            <button id="water-btn">Полить водой</button>
+        </div>
+    </div>
+    <script>
+        const door = document.getElementById('door');
+        const water = document.getElementById('water');
+        const openBtn = document.getElementById('open-btn');
+        const closeBtn = document.getElementById('close-btn');
+        const waterBtn = document.getElementById('water-btn');
+
+        openBtn.addEventListener('click', () => {
+            door.classList.remove('door-closed');
+            door.classList.add('door-open');
+        });
+
+        closeBtn.addEventListener('click', () => {
+            door.classList.remove('door-open');
+            door.classList.add('door-closed');
+        });
+
+        waterBtn.addEventListener('click', () => {
+            water.classList.add('water-visible');
+            setTimeout(() => {
+                water.classList.remove('water-visible');
+            }, 1000);
+        });
+    </script>
+</body>
+</html>

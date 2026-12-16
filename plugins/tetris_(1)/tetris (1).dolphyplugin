@@ -1,0 +1,271 @@
+__id__ = "tetris_dolphy"
+__name__ = "Тетрис Dolphy"
+__version__ = "1.0"
+__author__ = "uAI"
+__description__ = "Классический тетрис с управлением и подсчётом очков."
+__icon__ = "rounded:gamepad"
+
+import random
+import threading
+import time
+
+PIECES = {
+    "I": [[1, 1, 1, 1]],
+    "O": [[1, 1], [1, 1]],
+    "T": [[0, 1, 0], [1, 1, 1]],
+    "S": [[0, 1, 1], [1, 1, 0]],
+    "Z": [[1, 1, 0], [0, 1, 1]],
+    "J": [[1, 0, 0], [1, 1, 1]],
+    "L": [[0, 0, 1], [1, 1, 1]],
+}
+
+COLORS = {"I": 1, "O": 2, "T": 3, "S": 4, "Z": 5, "J": 6, "L": 7}
+
+
+class TetrisPlugin(BasePlugin):
+    def on_plugin_load(self):
+        self.game = None
+        self.thread = None
+        self.running = False
+        self.add_module(
+            title="Тетрис",
+            description="Классический тетрис",
+            icon="gamepad",
+            screen="main",
+            section="PLUGINS",
+        )
+
+    def create_empty_board(self):
+        return [[0] * 10 for _ in range(20)]
+
+    def random_piece(self):
+        key = random.choice(list(PIECES.keys()))
+        matrix = [row[:] for row in PIECES[key]]
+        return {"type": key, "matrix": matrix, "color": COLORS[key]}
+
+    def rotate_matrix(self, matrix):
+        rows = len(matrix)
+        cols = len(matrix[0])
+        return [[matrix[rows - 1 - y][x] for y in range(rows)] for x in range(cols)]
+
+    def collides(self, board, matrix, px, py):
+        for y, row in enumerate(matrix):
+            for x, cell in enumerate(row):
+                if not cell:
+                    continue
+                bx, by = px + x, py + y
+                if bx < 0 or bx >= 10 or by >= 20:
+                    return True
+                if by >= 0 and board[by][bx]:
+                    return True
+        return False
+
+    def merge_piece(self, board, matrix, px, py, color):
+        for y, row in enumerate(matrix):
+            for x, cell in enumerate(row):
+                if not cell:
+                    continue
+                bx, by = px + x, py + y
+                if 0 <= by < 20 and 0 <= bx < 10:
+                    board[by][bx] = color
+
+    def clear_lines(self, board):
+        cleared = 0
+        y = 19
+        while y >= 0:
+            if all(cell > 0 for cell in board[y]):
+                board.pop(y)
+                board.insert(0, [0] * 10)
+                cleared += 1
+                # не уменьшаем y, потому что новая строка сдвинулась на место y
+            else:
+                y -= 1
+        return cleared
+
+    def spawn(self):
+        piece = self.random_piece()
+        g = self.game
+        g["piece"] = piece["matrix"]
+        g["px"] = (10 - len(piece["matrix"][0])) // 2
+        g["py"] = 0
+        g["color"] = piece["color"]
+        if self.collides(g["board"], g["piece"], g["px"], g["py"]):
+            g["game_over"] = True
+            self.stop_loop()
+            self.toast(f"Игра окончена. Очки: {g['score']}")
+
+    def tick(self):
+        if not self.game or self.game.get("paused") or self.game.get("game_over"):
+            return
+        g = self.game
+        if not self.collides(g["board"], g["piece"], g["px"], g["py"] + 1):
+            g["py"] += 1
+        else:
+            self.lock_piece()
+        self.refresh()
+
+    def lock_piece(self):
+        g = self.game
+        self.merge_piece(g["board"], g["piece"], g["px"], g["py"], g["color"])
+        lines = self.clear_lines(g["board"])
+        if lines > 0:
+            g["lines"] += lines
+            g["score"] += [0, 100, 300, 500, 800][lines] * g["level"]
+            g["level"] = 1 + g["lines"] // 10
+        self.spawn()
+
+    def move(self, dx):
+        if not self.game or self.game.get("paused") or self.game.get("game_over"):
+            return
+        g = self.game
+        if not self.collides(g["board"], g["piece"], g["px"] + dx, g["py"]):
+            g["px"] += dx
+        self.refresh()
+
+    def rotate(self):
+        if not self.game or self.game.get("paused") or self.game.get("game_over"):
+            return
+        g = self.game
+        rotated = self.rotate_matrix(g["piece"])
+        w = len(rotated[0])
+        nx = g["px"]
+        if nx + w > 10:
+            nx = 10 - w
+        if not self.collides(g["board"], rotated, nx, g["py"]):
+            g["piece"] = rotated
+            g["px"] = nx
+        self.refresh()
+
+    def soft_drop(self):
+        if not self.game or self.game.get("paused") or self.game.get("game_over"):
+            return
+        g = self.game
+        if not self.collides(g["board"], g["piece"], g["px"], g["py"] + 1):
+            g["py"] += 1
+        else:
+            self.lock_piece()
+        self.refresh()
+
+    def hard_drop(self):
+        if not self.game or self.game.get("paused") or self.game.get("game_over"):
+            return
+        g = self.game
+        while not self.collides(g["board"], g["piece"], g["px"], g["py"] + 1):
+            g["py"] += 1
+        self.lock_piece()
+        self.refresh()
+
+    def toggle_pause(self):
+        if not self.game or self.game.get("game_over"):
+            return
+        self.game["paused"] = not self.game["paused"]
+        self.refresh()
+
+    def restart(self):
+        self.stop_loop()
+        self.game = {
+            "board": self.create_empty_board(),
+            "piece": None,
+            "px": 0,
+            "py": 0,
+            "color": 1,
+            "score": 0,
+            "lines": 0,
+            "level": 1,
+            "paused": False,
+            "game_over": False,
+        }
+        self.spawn()
+        self.start_loop()
+        self.refresh()
+
+    def start_loop(self):
+        self.stop_loop()
+        self.running = True
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def stop_loop(self):
+        self.running = False
+        if self.thread and self.thread.is_alive():
+            self.thread.join(timeout=1)
+        self.thread = None
+
+    def _loop(self):
+        while self.running:
+            time.sleep(0.6)
+            if not self.running:
+                break
+            self.tick()
+
+    def render_board(self):
+        g = self.game
+        view = [row[:] for row in g["board"]]
+        if g["piece"] and not g.get("game_over"):
+            for y, row in enumerate(g["piece"]):
+                for x, cell in enumerate(row):
+                    if not cell:
+                        continue
+                    by, bx = g["py"] + y, g["px"] + x
+                    if 0 <= by < 20 and 0 <= bx < 10:
+                        view[by][bx] = g["color"]
+        return "\n".join(
+            "".join("█" if c else "·" for c in row) for row in view
+        )
+
+    def screen_main(self, ui, api, state):
+        if self.game is None:
+            self.restart()
+
+        g = self.game
+        status = "ИГРА ОКОНЧЕНА" if g.get("game_over") else ("ПАУЗА" if g.get("paused") else "ИГРА")
+        board_text = self.render_board()
+
+        controls = ui.row(
+            [
+                ui.button("◀", lambda: self.move(-1)),
+                ui.button("▶", lambda: self.move(1)),
+                ui.button("⟳", lambda: self.rotate()),
+                ui.button("▼", lambda: self.soft_drop()),
+                ui.button("⤓", lambda: self.hard_drop()),
+            ],
+            spacing=8,
+        )
+
+        bottom = ui.row(
+            [
+                ui.button(
+                    "Продолжить" if g.get("paused") else "Пауза",
+                    lambda: self.toggle_pause(),
+                ),
+                ui.button("Заново", lambda: self.restart()),
+            ],
+            spacing=8,
+        )
+
+        return ui.scaffold(
+            title="Тетрис",
+            show_back=True,
+            content=ui.lazy_column(
+                [
+                    ui.card(
+                        [
+                            ui.text(
+                                f"Очки: {g['score']}   Линии: {g['lines']}   Уровень: {g['level']}",
+                                "titleMedium",
+                            ),
+                            ui.text(status, "labelLarge"),
+                        ]
+                    ),
+                    ui.card([ui.text(board_text, "bodyMedium")]),
+                    controls,
+                    bottom,
+                ],
+                padding=16,
+                spacing=14,
+            ),
+        )
+
+    def on_plugin_unload(self):
+        self.stop_loop()
+        self.game = None

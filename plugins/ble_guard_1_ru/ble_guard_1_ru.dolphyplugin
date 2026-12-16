@@ -1,0 +1,765 @@
+__id__ = "ble_guard"
+__name__ = "BLE Guard"
+__version__ = "3.0"
+__author__ = "CyberSecPwner"
+__description__ = "Защита от спама BLE-рекламы через Shizuku или Root"
+__icon__ = "shield"
+
+import json
+import re
+import subprocess
+import time
+
+GMS_PACKAGE = "com.google.android.gms"
+GMS_LABEL = "Google Play services"
+DEFAULT_COMPONENT = "com.google.android.gms.nearby.discovery.service.DiscoveryService"
+COMPONENT_LIMIT = 14
+
+VENDOR_PACKAGES = [
+    ("com.google.android.wearable.app", "Wear OS by Google"),
+    ("com.samsung.android.app.watchmanager", "Samsung Galaxy Wearable"),
+    ("com.samsung.android.beaconmanager", "Samsung Nearby device scan"),
+    ("com.samsung.accessory.neobeanmgr", "Samsung Buds Pro manager"),
+    ("com.samsung.accessory.fridaymgr", "Samsung Buds Live manager"),
+    ("com.samsung.accessory.berrymgr", "Samsung Buds manager"),
+    ("com.oneplus.twspods", "OnePlus Buds pairing"),
+    ("com.nothing.ntpod", "Nothing X pairing"),
+    ("com.xiaomi.bluetooth", "Xiaomi Bluetooth pairing"),
+]
+
+SETTING_ITEMS = [
+    ("scan", "global", "ble_scan_always_enabled", "Фоновое сканирование BLE"),
+    ("popup", "global", "heads_up_notifications_enabled", "Всплывающие уведомления"),
+]
+
+LAYERS = [
+    ("gms", "Блокировка сканирования Fast Pair", "Отзывает разрешение BLE-сканирования у Google Play services на уровне пакета и UID", True),
+    ("fastpair", "Отключение служб Fast Pair", "Отключает службы Fast Pair и Nearby discovery внутри Google Play services", True),
+    ("vendor", "Блокировка сканирования вендоров", "Отзывает разрешение BLE-сканирования у приложений сопряжения Wear OS, Samsung, OnePlus, Nothing и Xiaomi", True),
+    ("vendor_hard", "Жёсткое отключение приложений вендоров", "Полностью отключает эти приложения сопряжения. Ваши носимые устройства потеряют сопутствующее приложение, пока это не будет выключено", False),
+    ("scan", "Выключение фонового сканирования", "Отключает постоянное BLE-сканирование на уровне системы", True),
+    ("popup", "Подавление всплывающих окон", "Отключает всплывающие уведомления, чтобы ничего не появлялось поверх экрана", True),
+]
+
+MODES = ("shizuku", "root")
+MODE_LABEL = {"shizuku": "Shizuku", "root": "Root"}
+
+APPOP = "BLUETOOTH_SCAN"
+APPOP_BLOCK = "ignore"
+LOG_LIMIT = 16
+CACHE_TTL = 3.0
+MIN_SDK = 31
+ROOT_RETRY = 10.0
+
+COLOR_ON = "#00E676"
+COLOR_OFF = "#6B6B6B"
+COLOR_WARN = "#FF9100"
+COLOR_ERR = "#FF1744"
+
+SAFE_VALUE = re.compile(r"^[A-Za-z0-9_\-]+$")
+SAFE_COMPONENT = re.compile(r"^[A-Za-z0-9_.]+/[A-Za-z0-9_.]+$")
+SAFE_PACKAGE = re.compile(r"^[A-Za-z0-9_.]+$")
+COMPONENT_RE = re.compile(r"com\.google\.android\.gms/([A-Za-z0-9_.]+)")
+
+
+class BLEGuardPlugin(BasePlugin):
+
+    def __init__(self):
+        super().__init__()
+        self._ready = False
+        self._busy = False
+        self._mode = "shizuku"
+        self._origs = {"shizuku": {}, "root": {}}
+        self._orig = self._origs["shizuku"]
+        self._caches = {}
+        self._root_state = None
+        self._comps = []
+
+    def on_plugin_load(self):
+        try:
+            self.add_module(
+                title="BLE Guard",
+                description="Защита от спама BLE-рекламы через Shizuku или Root",
+                icon="shield",
+                screen="main",
+                section="PLUGINS",
+                order=0
+            )
+            for mode in MODES:
+                saved = self.get_setting("orig_" + mode, None)
+                if isinstance(saved, dict):
+                    self._origs[mode] = {str(k): str(v) for k, v in saved.items()}
+            legacy = self.get_setting("orig", None)
+            if isinstance(legacy, dict) and self.get_setting("orig_shizuku", None) is None:
+                self._origs["shizuku"] = {str(k): str(v) for k, v in legacy.items()}
+                if self.get_setting("active", False):
+                    self.set_setting("active_shizuku", True)
+            self._ready = True
+        except Exception as e:
+            self._notify("Загрузка: " + str(e))
+            return
+        for mode in MODES:
+            try:
+                if self.get_setting("active_" + mode, False):
+                    changed, failed = self._sync(mode, False)
+                    if changed or failed:
+                        self._log(mode, "Авто-применение: " + str(changed) + " изменено, " + str(failed) + " ошибок")
+            except Exception:
+                pass
+
+    def on_plugin_unload(self):
+        self._ready = False
+
+    def _use(self, mode):
+        self._mode = mode
+        self._orig = self._origs[mode]
+
+    def _notify(self, msg):
+        try:
+            self.toast(msg)
+        except Exception:
+            pass
+
+    def _log(self, mode, msg):
+        try:
+            entries = self.get_setting("log", [])
+            if not isinstance(entries, list):
+                entries = []
+            entries.append(time.strftime("%H:%M:%S") + "  [" + MODE_LABEL.get(mode, mode) + "] " + msg)
+            self.set_setting("log", entries[-LOG_LIMIT:])
+        except Exception:
+            pass
+
+    def _device(self):
+        try:
+            return self.api.getDevice()
+        except Exception:
+            return None
+
+    def _shizuku_ok(self):
+        d = self._device()
+        if d is None:
+            return False
+        try:
+            if not d.shizukuAvailable():
+                return False
+            if not d.shizukuHasPermission():
+                return False
+            return True
+        except Exception:
+            return False
+
+    def _parse_raw(self, raw):
+        if raw is None:
+            return False, ""
+        if isinstance(raw, str):
+            try:
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    code = data.get("code", 0)
+                    out = str(data.get("out", "") or "")
+                    return (code == 0), out
+                return False, raw
+            except Exception:
+                return True, raw
+        if isinstance(raw, dict):
+            code = raw.get("code", 0)
+            out = str(raw.get("out", "") or "")
+            return (code == 0), out
+        return False, ""
+
+    def _exec_shizuku(self, cmd):
+        raw = None
+        for owner in (self.api, self._device()):
+            if owner is None:
+                continue
+            try:
+                fn = getattr(owner, "shizukuExec", None)
+                if callable(fn):
+                    raw = fn(cmd)
+            except Exception:
+                raw = None
+            if raw is not None:
+                break
+        return self._parse_raw(raw)
+
+    def _exec_root(self, cmd):
+        for owner in (self.api, self._device()):
+            if owner is None:
+                continue
+            try:
+                fn = getattr(owner, "rootExec", None)
+                if callable(fn):
+                    raw = fn(cmd)
+                    if raw is not None:
+                        return self._parse_raw(raw)
+            except Exception:
+                pass
+        try:
+            res = subprocess.run(["su", "-c", cmd], capture_output=True, text=True, timeout=25)
+            return res.returncode == 0, (res.stdout or "")
+        except Exception:
+            return False, ""
+
+    def _exec(self, cmd):
+        if self._mode == "root":
+            return self._exec_root(cmd)
+        return self._exec_shizuku(cmd)
+
+    def _backend_ok(self, mode):
+        if mode == "shizuku":
+            return self._shizuku_ok()
+        now = time.time()
+        if self._root_state is not None:
+            ok, at = self._root_state
+            if ok or (now - at) < ROOT_RETRY:
+                return ok
+        prev = self._mode
+        self._mode = "root"
+        try:
+            ok, out = self._exec("id")
+        finally:
+            self._mode = prev
+        result = bool(ok and "uid=0" in (out or ""))
+        self._root_state = (result, now)
+        return result
+
+    def _sdk(self):
+        ok, out = self._exec("getprop ro.build.version.sdk")
+        try:
+            return int((out or "").strip().splitlines()[0])
+        except Exception:
+            return 0
+
+    def _installed(self):
+        names = set()
+        ok, out = self._exec("pm list packages")
+        if not ok:
+            return names
+        for line in (out or "").splitlines():
+            line = line.strip()
+            if line.startswith("package:"):
+                names.add(line[8:].strip())
+        return names
+
+    def _disabled_pkgs(self):
+        names = set()
+        ok, out = self._exec("pm list packages -d")
+        if not ok:
+            return names
+        for line in (out or "").splitlines():
+            line = line.strip()
+            if line.startswith("package:"):
+                names.add(line[8:].strip())
+        return names
+
+    def _discover(self):
+        found = []
+        ok, out = self._exec("dumpsys package " + GMS_PACKAGE + " | grep -iE 'fastpair|nearby.discovery'")
+        text = out if ok else ""
+        if not COMPONENT_RE.search(text or ""):
+            ok, out = self._exec("dumpsys package " + GMS_PACKAGE)
+            text = out if ok else ""
+        for m in COMPONENT_RE.finditer(text or ""):
+            name = m.group(1).rstrip(".")
+            low = name.lower()
+            if "fastpair" in low or "nearby.discovery" in low:
+                comp = GMS_PACKAGE + "/" + name
+                if SAFE_COMPONENT.match(comp) and comp not in found:
+                    found.append(comp)
+        if not found:
+            found = [GMS_PACKAGE + "/" + DEFAULT_COMPONENT]
+        return found[:COMPONENT_LIMIT]
+
+    def _components(self, deep):
+        if not deep and self._comps:
+            return self._comps
+        if not deep:
+            stored = self.get_setting("components", None)
+            if isinstance(stored, list) and stored:
+                self._comps = [str(x) for x in stored if SAFE_COMPONENT.match(str(x))]
+                if self._comps:
+                    return self._comps
+        self._comps = self._discover()
+        try:
+            self.set_setting("components", list(self._comps))
+        except Exception:
+            pass
+        return self._comps
+
+    def _build_items(self, sdk, installed, deep):
+        items = []
+        for layer, ns, key, label in SETTING_ITEMS:
+            items.append({
+                "id": "s:" + ns + ":" + key,
+                "layer": layer,
+                "kind": "s",
+                "ns": ns,
+                "key": key,
+                "label": label,
+                "target": "0",
+            })
+        gms_present = GMS_PACKAGE in installed or not installed
+        if sdk >= MIN_SDK and gms_present:
+            items.append({
+                "id": "a:" + GMS_PACKAGE,
+                "layer": "gms",
+                "kind": "a",
+                "pkg": GMS_PACKAGE,
+                "label": GMS_LABEL + " scan",
+                "target": APPOP_BLOCK,
+            })
+        if gms_present:
+            for comp in self._components(deep):
+                items.append({
+                    "id": "c:" + comp,
+                    "layer": "fastpair",
+                    "kind": "c",
+                    "comp": comp,
+                    "label": "Service " + comp.split("/", 1)[1].split(".")[-1],
+                    "target": "disabled",
+                })
+        for pkg, label in VENDOR_PACKAGES:
+            if pkg not in installed:
+                continue
+            if sdk >= MIN_SDK:
+                items.append({
+                    "id": "a:" + pkg,
+                    "layer": "vendor",
+                    "kind": "a",
+                    "pkg": pkg,
+                    "label": label + " scan",
+                    "target": APPOP_BLOCK,
+                })
+            items.append({
+                "id": "p:" + pkg,
+                "layer": "vendor_hard",
+                "kind": "p",
+                "pkg": pkg,
+                "label": label + " app",
+                "target": "disabled",
+            })
+        return items
+
+    def _parse_mode(self, ok, out):
+        if not ok:
+            return None
+        low = (out or "").lower()
+        if "no operations" in low:
+            return "default"
+        if "unknown" in low or "exception" in low or "error" in low:
+            return None
+        m = re.search(r"bluetooth_scan\s*:\s*([a-z_]+)", low)
+        if m:
+            return m.group(1)
+        return "default"
+
+    def _read(self, item, disabled=None):
+        kind = item["kind"]
+        if kind == "s":
+            ok, out = self._exec("settings get " + item["ns"] + " " + item["key"])
+            if not ok:
+                return None
+            v = (out or "").strip()
+            if not v:
+                return None
+            return v.splitlines()[0].strip()
+        if kind == "a":
+            ok, out = self._exec("cmd appops get " + item["pkg"] + " " + APPOP)
+            return self._parse_mode(ok, out)
+        if kind == "p":
+            if disabled is None:
+                disabled = self._disabled_pkgs()
+            return "disabled" if item["pkg"] in disabled else "enabled"
+        return "disabled" if item["id"] in self._orig else "enabled"
+
+    def _set_value(self, iid, value, uid_value=None):
+        value = str(value)
+        if not SAFE_VALUE.match(value):
+            return False
+        parts = iid.split(":", 2)
+        kind = parts[0]
+        if kind == "s" and len(parts) == 3:
+            ns, key = parts[1], parts[2]
+            if value == "null":
+                ok, _ = self._exec("settings delete " + ns + " " + key)
+            else:
+                ok, _ = self._exec("settings put " + ns + " " + key + " " + value)
+            return ok
+        if kind == "a" and len(parts) >= 2 and SAFE_PACKAGE.match(parts[1]):
+            pkg = parts[1]
+            self._exec("cmd appops set --uid " + pkg + " " + APPOP + " " + (uid_value or value))
+            ok, _ = self._exec("cmd appops set " + pkg + " " + APPOP + " " + value)
+            return ok
+        if kind == "p" and len(parts) >= 2 and SAFE_PACKAGE.match(parts[1]):
+            pkg = parts[1]
+            if value == "disabled":
+                ok, _ = self._exec("pm disable-user --user 0 " + pkg)
+            else:
+                ok, _ = self._exec("pm enable " + pkg)
+            return ok
+        if kind == "c" and len(parts) >= 2:
+            comp = iid[2:]
+            if not SAFE_COMPONENT.match(comp):
+                return False
+            if value == "disabled":
+                ok, out = self._exec("pm disable " + comp)
+                low = (out or "").lower()
+                if "exception" in low or "unknown" in low or "error" in low:
+                    return False
+                return ok
+            ok, _ = self._exec("pm enable " + comp)
+            return ok
+        return False
+
+    def _apply_item(self, item, deep):
+        cur = self._read(item)
+        if cur is None:
+            return "skip"
+        target = item["target"]
+        kind = item["kind"]
+        if cur == target and not (kind == "c" and deep):
+            return "same"
+        iid = item["id"]
+        is_new = iid not in self._orig
+        if is_new:
+            self._orig[iid] = "enabled" if kind in ("c", "p") else cur
+        wrote = self._set_value(iid, target)
+        if kind == "c":
+            after = target if wrote else None
+        else:
+            after = self._read(item) if wrote else None
+        if after == target:
+            return "same" if not is_new else "changed"
+        if is_new and (after is None or after == cur):
+            self._orig.pop(iid, None)
+        return "fail"
+
+    def _restore_id(self, iid):
+        value = self._orig.get(iid)
+        if value is None:
+            return True
+        ok = self._set_value(iid, value, "default")
+        if ok:
+            self._orig.pop(iid, None)
+        return ok
+
+    def _layer_on(self, key):
+        default = True
+        for k, _, _, d in LAYERS:
+            if k == key:
+                default = d
+        return bool(self.get_setting("layer_" + key, default))
+
+    def _snapshot(self, mode, force=False, deep=False):
+        self._use(mode)
+        now = time.time()
+        cached = self._caches.get(mode)
+        if not force and cached is not None and (now - cached["at"]) < CACHE_TTL:
+            return cached
+        snap = {"backend": False, "sdk": 0, "items": [], "skipped": 0, "at": now}
+        if self._backend_ok(mode):
+            snap["backend"] = True
+            sdk = self._sdk()
+            snap["sdk"] = sdk
+            installed = self._installed()
+            disabled = self._disabled_pkgs()
+            for item in self._build_items(sdk, installed, deep):
+                item["cur"] = self._read(item, disabled)
+                if item["cur"] is None:
+                    snap["skipped"] += 1
+                else:
+                    snap["items"].append(item)
+        self._caches[mode] = snap
+        return snap
+
+    def _sync(self, mode, deep=False):
+        snap = self._snapshot(mode, True, deep)
+        if not snap["backend"]:
+            return 0, 0
+        active = bool(self.get_setting("active_" + mode, False))
+        changed = 0
+        failed = 0
+        seen = set()
+        for item in snap["items"]:
+            seen.add(item["id"])
+            want = active and self._layer_on(item["layer"])
+            if want:
+                r = self._apply_item(item, deep)
+                if r == "changed":
+                    changed += 1
+                elif r == "fail":
+                    failed += 1
+            elif item["id"] in self._orig:
+                if self._restore_id(item["id"]):
+                    changed += 1
+                else:
+                    failed += 1
+        for iid in list(self._orig.keys()):
+            if iid not in seen:
+                if self._restore_id(iid):
+                    changed += 1
+                else:
+                    self._orig.pop(iid, None)
+        try:
+            self.set_setting("orig_" + mode, dict(self._orig))
+        except Exception:
+            pass
+        self._caches.pop(mode, None)
+        return changed, failed
+
+    def _tally(self, snap):
+        total = 0
+        protected = 0
+        for item in snap["items"]:
+            if self._layer_on(item["layer"]):
+                total += 1
+                if item["cur"] == item["target"]:
+                    protected += 1
+        return protected, total
+
+    def _active_mode(self):
+        for mode in MODES:
+            if self.get_setting("active_" + mode, False):
+                return mode
+        return None
+
+    def _refresh(self):
+        try:
+            self.refresh()
+        except Exception:
+            pass
+
+    def _toggle_handler(self, mode):
+        def handler():
+            if self._busy:
+                return
+            self._busy = True
+            try:
+                other = self._active_mode()
+                if other is not None and other != mode:
+                    self._notify("Сначала отключите " + MODE_LABEL[other])
+                    return
+                active = bool(self.get_setting("active_" + mode, False))
+                if active:
+                    self.set_setting("active_" + mode, False)
+                    changed, failed = self._sync(mode, False)
+                    self._log(mode, "Защита выкл: " + str(changed) + " восстановлено, " + str(failed) + " ошибок")
+                else:
+                    self.set_setting("active_" + mode, True)
+                    changed, failed = self._sync(mode, True)
+                    protected, total = self._tally(self._snapshot(mode, True))
+                    if protected == 0:
+                        self.set_setting("active_" + mode, False)
+                        self._sync(mode, False)
+                        self._log(mode, "Включение не удалось: ничего не применено")
+                        self._notify("BLE Guard: ничего не удалось применить")
+                    else:
+                        self._log(mode, "Защита вкл: " + str(protected) + "/" + str(total) + " активно, " + str(failed) + " ошибок")
+                self._refresh()
+            finally:
+                self._busy = False
+        return handler
+
+    def _verify_handler(self, mode):
+        def handler():
+            if self._busy:
+                return
+            self._busy = True
+            try:
+                changed, failed = self._sync(mode, True)
+                protected, total = self._tally(self._snapshot(mode, True))
+                self._log(mode, "Проверка: " + str(protected) + "/" + str(total) + " защищено, " + str(changed) + " исправлено, " + str(failed) + " ошибок")
+                self._notify("BLE Guard: " + str(protected) + "/" + str(total) + " защищено")
+                self._refresh()
+            finally:
+                self._busy = False
+        return handler
+
+    def _layer_handler(self, key):
+        def handler():
+            if self._busy:
+                return
+            self._busy = True
+            try:
+                now = self._layer_on(key)
+                self.set_setting("layer_" + key, not now)
+                mode = self._active_mode()
+                label = key + (" выкл" if now else " вкл")
+                if mode is not None:
+                    changed, failed = self._sync(mode, key == "fastpair" and not now)
+                    self._log(mode, "Слой " + label + ": " + str(changed) + " изменено, " + str(failed) + " ошибок")
+                self._refresh()
+            finally:
+                self._busy = False
+        return handler
+
+    def _tab_handler(self, mode):
+        def handler():
+            try:
+                self.set_setting("tab", mode)
+            except Exception:
+                pass
+            self._refresh()
+        return handler
+
+    def _human(self, item):
+        cur = item["cur"]
+        kind = item["kind"]
+        if kind == "a":
+            if cur == "ignore":
+                return "BLE-сканирование заблокировано"
+            return "BLE-сканирование " + cur
+        if kind in ("c", "p"):
+            return cur
+        if cur == "0":
+            return "выкл"
+        if cur == "1":
+            return "вкл"
+        if cur == "null":
+            return "по умолчанию"
+        return cur
+
+    def screen_main(self, ui, api, state):
+        try:
+            tab = self.get_setting("tab", "shizuku")
+            if tab not in MODES:
+                tab = "shizuku"
+            snap = self._snapshot(tab, False)
+            self._use(tab)
+            other = self._active_mode()
+            active = bool(self.get_setting("active_" + tab, False))
+            backend_ok = snap["backend"]
+            items = snap["items"]
+            protected, total = self._tally(snap)
+            label = MODE_LABEL[tab]
+
+            if not backend_ok:
+                status_text = "Shizuku недоступен" if tab == "shizuku" else "Root-доступ недоступен"
+                icon, tint = "radio_button_unchecked", COLOR_ERR
+            elif not items:
+                status_text = "Нечего контролировать"
+                icon, tint = "radio_button_unchecked", COLOR_ERR
+            elif other is not None and other != tab:
+                status_text = "Работает через " + MODE_LABEL[other]
+                icon, tint = "radio_button_unchecked", COLOR_OFF
+            elif not active:
+                status_text = "Отключено"
+                icon, tint = "radio_button_unchecked", COLOR_OFF
+            elif total > 0 and protected == total:
+                status_text = "Полностью защищено"
+                icon, tint = "check_circle", COLOR_ON
+            else:
+                status_text = "Частично защищено"
+                icon, tint = "check_circle", COLOR_WARN
+
+            tab_buttons = []
+            for mode in MODES:
+                text = MODE_LABEL[mode]
+                if mode == tab:
+                    text = "● " + text
+                tab_buttons.append(ui.bounce_button(text, on_click=self._tab_handler(mode), enabled=not self._busy))
+
+            can_toggle = backend_ok and len(items) > 0 and not self._busy and (other is None or other == tab)
+
+            children = [
+                ui.row(tab_buttons, spacing=8),
+                ui.card([
+                    ui.row([
+                        ui.icon(icon, size=48, tint=tint),
+                        ui.spacer(width=12),
+                        ui.column([
+                            ui.text("BLE Guard · " + label, "titleMedium"),
+                            ui.text(status_text, "headlineSmall"),
+                            ui.text("Проверок защищено: " + str(protected) + " / " + str(total), "bodySmall"),
+                        ], spacing=4),
+                    ], spacing=0),
+                ], padding=16),
+                ui.text(
+                    "BLE-рекламу нельзя остановить на уровне радио. Этот щит перекрывает все пути, "
+                    "по которым спам-реклама превращается во всплывающие окна Fast Pair, Easy Pair и сопряжения носимых устройств. "
+                    + ("Работает через оболочку Shizuku, root не требуется." if tab == "shizuku" else "Работает через root (su)."),
+                    "bodySmall"
+                ),
+                ui.bounce_button(
+                    "Выключить" if active else "Включить",
+                    on_click=self._toggle_handler(tab),
+                    enabled=can_toggle
+                ),
+                ui.bounce_button(
+                    "Проверить и применить заново",
+                    on_click=self._verify_handler(tab),
+                    enabled=backend_ok and active and not self._busy
+                ),
+                ui.divider(),
+                ui.text("Слои защиты", "titleMedium"),
+            ]
+
+            for key, title, desc, default in LAYERS:
+                on = self._layer_on(key)
+                children.append(ui.card([
+                    ui.column([
+                        ui.text(title, "bodyMedium"),
+                        ui.text(desc, "bodySmall"),
+                        ui.bounce_button(
+                            title + ": " + ("ВКЛ" if on else "ВЫКЛ"),
+                            on_click=self._layer_handler(key),
+                            enabled=backend_ok and not self._busy
+                        ),
+                    ], spacing=6),
+                ], padding=12))
+
+            children.append(ui.divider())
+            children.append(ui.text("Цели", "titleMedium"))
+            if items:
+                for item in items:
+                    mark = "✓" if item["cur"] == item["target"] else "•"
+                    children.append(ui.text(
+                        mark + " " + item["label"] + " — " + self._human(item),
+                        "bodySmall"
+                    ))
+            else:
+                children.append(ui.text("Цели не найдены", "bodySmall"))
+
+            children.append(ui.divider())
+            children.append(ui.text("Диагностика", "titleMedium"))
+            children.append(ui.text(label + ": " + ("ok" if backend_ok else "недоступен"), "bodySmall"))
+            if backend_ok:
+                api_text = str(snap["sdk"]) if snap["sdk"] else "неизвестно"
+                children.append(ui.text("Android API: " + api_text, "bodySmall"))
+                if snap["sdk"] and snap["sdk"] < MIN_SDK:
+                    children.append(ui.text("Блокировка сканирования на уровне приложения требует Android 12 или новее", "bodySmall"))
+                children.append(ui.text("Известно служб Fast Pair: " + str(len(self._comps)), "bodySmall"))
+                children.append(ui.text("Целей пропущено: " + str(snap["skipped"]), "bodySmall"))
+            elif tab == "root":
+                children.append(ui.text("Выдайте этому приложению права суперпользователя в менеджере root, затем откройте эту вкладку снова", "bodySmall"))
+            else:
+                children.append(ui.text("Запустите Shizuku и выдайте разрешение этому приложению, затем откройте эту вкладку снова", "bodySmall"))
+
+            entries = self.get_setting("log", [])
+            children.append(ui.divider())
+            children.append(ui.text("Журнал активности", "titleMedium"))
+            if isinstance(entries, list) and entries:
+                for line in reversed(entries):
+                    children.append(ui.text(str(line), "bodySmall"))
+            else:
+                children.append(ui.text("Пока нет записей", "bodySmall"))
+
+            children.append(ui.divider())
+            children.append(ui.card([
+                ui.column([
+                    ui.text("Авторы", "titleMedium"),
+                    ui.text("CyberSecPwner", "headlineSmall"),
+                    ui.text("На основе оригинального BLE Guard от WinterBalls", "bodySmall"),
+                ], spacing=4),
+            ], padding=16))
+
+            return ui.scaffold(
+                title="BLE Guard",
+                content=ui.lazy_column(children, padding=16, spacing=8)
+            )
+        except Exception as e:
+            return ui.scaffold(
+                title="Ошибка",
+                content=ui.text(str(e) if e else "unknown", "bodyMedium")
+            )

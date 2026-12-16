@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Танчики</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #222; }
+        canvas { display: block; }
+        #info { position: absolute; top: 10px; left: 10px; color: white; font-family: Arial, sans-serif; }
+    </style>
+</head>
+<body>
+    <div id="info">Управление: WASD — движение, мышь — поворот башни, пробел — выстрел</div>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        // Сцена, камера, рендерер
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x333333);
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // Освещение
+        const ambientLight = new THREE.AmbientLight(0x404040);
+        scene.add(ambientLight);
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 1);
+        directionalLight.position.set(1, 1, 1);
+        scene.add(directionalLight);
+
+        // Пол
+        const groundGeometry = new THREE.PlaneGeometry(100, 100);
+        const groundMaterial = new THREE.MeshStandardMaterial({ color: 0x228B22 });
+        const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+        ground.rotation.x = -Math.PI / 2;
+        scene.add(ground);
+
+        // Танк игрока
+        const tankGroup = new THREE.Group();
+        scene.add(tankGroup);
+
+        // Корпус танка
+        const bodyGeometry = new THREE.BoxGeometry(3, 1, 5);
+        const bodyMaterial = new THREE.MeshStandardMaterial({ color: 0x4169E1 });
+        const tankBody = new THREE.Mesh(bodyGeometry, bodyMaterial);
+        tankGroup.add(tankBody);
+
+        // Башня танка
+        const turretGeometry = new THREE.CylinderGeometry(1, 1, 2, 16);
+        const turretMaterial = new THREE.MeshStandardMaterial({ color: 0x4169E1 });
+        const tankTurret = new THREE.Mesh(turretGeometry, turretMaterial);
+        tankTurret.position.y = 1.5;
+        tankGroup.add(tankTurret);
+
+        // Ствол
+        const barrelGeometry = new THREE.CylinderGeometry(0.2, 0.2, 4, 8);
+        const barrelMaterial = new THREE.MeshStandardMaterial({ color: 0x000000 });
+        const tankBarrel = new THREE.Mesh(barrelGeometry, barrelMaterial);
+        tankBarrel.position.y = 2.5;
+        tankBarrel.rotation.x = Math.PI / 2;
+        tankTurret.add(tankBarrel);
+
+        // Вражеский танк
+        const enemyGroup = new THREE.Group();
+        enemyGroup.position.set(15, 0, 15);
+        scene.add(enemyGroup);
+
+        const enemyBody = new THREE.Mesh(bodyGeometry, new THREE.MeshStandardMaterial({ color: 0xDC143C }));
+        enemyGroup.add(enemyBody);
+
+        const enemyTurret = new THREE.Mesh(turretGeometry, new THREE.MeshStandardMaterial({ color: 0xDC143C }));
+        enemyTurret.position.y = 1.5;
+        enemyGroup.add(enemyTurret);
+
+        const enemyBarrel = new THREE.Mesh(barrelGeometry, barrelMaterial);
+        enemyBarrel.position.y = 2.5;
+        enemyBarrel.rotation.x = Math.PI / 2;
+        enemyTurret.add(enemyBarrel);
+
+        // Камера за танком
+        camera.position.set(0, 5, 10);
+        camera.lookAt(tankGroup.position);
+
+        // Управление
+        const keys = { w: false, a: false, s: false, d: false, space: false };
+        const mouse = { x: 0, y: 0 };
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'KeyW') keys.w = true;
+            if (e.code === 'KeyA') keys.a = true;
+            if (e.code === 'KeyS') keys.s = true;
+            if (e.code === 'KeyD') keys.d = true;
+            if (e.code === 'Space') keys.space = true;
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'KeyW') keys.w = false;
+            if (e.code === 'KeyA') keys.a = false;
+            if (e.code === 'KeyS') keys.s = false;
+            if (e.code === 'KeyD') keys.d = false;
+            if (e.code === 'Space') keys.space = false;
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        });
+
+        // Снаряды
+        const projectiles = [];
+
+        // Анимация
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Движение танка
+            const moveSpeed = 0.1;
+            if (keys.w) tankGroup.position.z -= moveSpeed;
+            if (keys.s) tankGroup.position.z += moveSpeed;
+            if (keys.a) tankGroup.rotation.y += 0.05;
+            if (keys.d) tankGroup.rotation.y -= 0.05;
+
+            // Поворот башни
+            const raycaster = new THREE.Raycaster();
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects([ground]);
+            if (intersects.length > 0) {
+                const target = intersects[0].point;
+                const direction = new THREE.Vector3().subVectors(target, tankGroup.position);
+                direction.y = 0;
+                direction.normalize();
+                const angle = Math.atan2(direction.x, direction.z);
+                tankTurret.rotation.y = angle;
+            }
+
+            // Выстрел
+            if (keys.space && projectiles.length < 3) {
+                const projectile = new THREE.Mesh(
+                    new THREE.SphereGeometry(0.3, 16, 16),
+                    new THREE.MeshStandardMaterial({ color: 0xFFFF00 })
+                );
+                projectile.position.copy(tankBarrel.getWorldPosition(new THREE.Vector3()));
+                projectile.position.y += 0.5;
+                scene.add(projectile);
+                projectiles.push({ mesh: projectile, velocity: new THREE.Vector3(0, 0, -0.5).applyQuaternion(tankBarret.quaternion) });
+                keys.space = false;
+            }
+
+            // Движение снарядов
+            for (let i = projectiles.length - 1; i >= 0; i--) {
+                const p = projectiles[i];
+                p.mesh.position.add(p.velocity);
+                if (p.mesh.position.distanceTo(tankGroup.position) > 50) {
+                    scene.remove(p.mesh);
+                    projectiles.splice(i, 1);
+                }
+            }
+
+            // Проверка попадания
+            for (let i = projectiles.length - 1; i >= 0; i--) {
+                const p = projectiles[i];
+                if (p.mesh.position.distanceTo(enemyGroup.position) < 2) {
+                    scene.remove(p.mesh);
+                    projectiles.splice(i, 1);
+                    enemyGroup.position.set(
+                        Math.random() * 40 - 20,
+                        0,
+                        Math.random() * 40 - 20
+                    );
+                }
+            }
+
+            // Обновление камеры
+            camera.position.x = tankGroup.position.x + Math.sin(tankGroup.rotation.y) * 10;
+            camera.position.z = tankGroup.position.z + Math.cos(tankGroup.rotation.y) * 10;
+            camera.position.y = 5;
+            camera.lookAt(tankGroup.position);
+
+            renderer.render(scene, camera);
+        }
+
+        // Обработка изменения размера окна
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>

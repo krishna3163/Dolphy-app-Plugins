@@ -1,0 +1,2890 @@
+__id__ = "ble_radar_locator"
+__name__ = "BLE Radar Locator"
+__version__ = "3.3.1"
+__author__ = "Security Researcher"
+__description__ = "BLE-радар: RSSI + GPS + гироскоп, карта, списки, детект движения, Shizuku-инструменты и дебаг-дамп"
+__icon__ = "rounded:radar"
+__permissions__ = ["bluetooth", "files"]
+
+import json
+import math
+import time
+import threading
+
+SECTORS = 24
+SECTOR_DEG = 15.0
+SECTOR_TTL = 35.0
+PAGES = ["radar", "map", "list", "logs", "lists"]
+ENVS = [("open", "Открыто", 2.0), ("room", "Помещение", 2.6), ("walls", "Стены", 3.3)]
+RANGES = [10, 30, 60]
+SORTS = [("rssi", "Сигнал"), ("recent", "Свежие"), ("name", "Имя"), ("seen", "Частота")]
+MIN_RSSIS = [-100, -90, -80, -70]
+
+M_LAT = 110574.0
+
+
+def ll_to_xy(lat, lon, lat0, lon0):
+    return ((lon - lon0) * 111320.0 * math.cos(math.radians(lat0)), (lat - lat0) * M_LAT)
+
+
+def xy_to_ll(x, y, lat0, lon0):
+    return (lat0 + y / M_LAT, lon0 + x / (111320.0 * max(0.2, math.cos(math.radians(lat0)))))
+
+
+def _solve3(a, b):
+    m = [list(a[0]) + [b[0]], list(a[1]) + [b[1]], list(a[2]) + [b[2]]]
+    for c in range(3):
+        p = max(range(c, 3), key=lambda r: abs(m[r][c]))
+        if abs(m[p][c]) < 1e-12:
+            return None
+        m[c], m[p] = m[p], m[c]
+        for r in range(3):
+            if r != c:
+                f = m[r][c] / m[c][c]
+                for k in range(c, 4):
+                    m[r][k] -= f * m[c][k]
+    return [m[i][3] / m[i][i] for i in range(3)]
+
+
+def _hub(e):
+    e = abs(e)
+    return e * e * 0.5 if e <= 6.0 else 6.0 * (e - 3.0)
+
+
+def _cost(pts, x, y, a, n):
+    t = 0.0
+    for px, py, r, w in pts:
+        s = (x - px) ** 2 + (y - py) ** 2 + 1.0
+        t += w * _hub(r - (a - 5.0 * n * math.log10(s)))
+    return t
+
+
+def _lm(pts, x, y, a, n, fit_a, iters=40):
+    k = 10.0 * n / math.log(10.0)
+    lam = 0.5
+    cur = _cost(pts, x, y, a, n)
+    for _ in range(iters):
+        h = [[0.0] * 3 for _ in range(3)]
+        g = [0.0] * 3
+        for px, py, r, w in pts:
+            dx, dy = x - px, y - py
+            s = dx * dx + dy * dy + 1.0
+            e = r - (a - 5.0 * n * math.log10(s))
+            ww = w * (1.0 if abs(e) <= 6.0 else 6.0 / abs(e))
+            j = (k * dx / s, k * dy / s, -1.0 if fit_a else 0.0)
+            for i in range(3):
+                g[i] += ww * j[i] * e
+                for q in range(3):
+                    h[i][q] += ww * j[i] * j[q]
+        if not fit_a:
+            h[2][2], g[2] = 1.0, 0.0
+        hl = [[h[i][q] + (lam * (h[i][i] + 1e-6) if i == q else 0.0) for q in range(3)] for i in range(3)]
+        d = _solve3(hl, [-v for v in g])
+        if d is None:
+            break
+        nx, ny_, na = x + d[0], y + d[1], min(-35.0, max(-85.0, a + d[2]))
+        c2 = _cost(pts, nx, ny_, na, n)
+        if c2 < cur:
+            x, y, a, cur = nx, ny_, na, c2
+            lam = max(1e-4, lam * 0.4)
+            if abs(d[0]) + abs(d[1]) < 0.02:
+                break
+        else:
+            lam *= 4.0
+            if lam > 1e6:
+                break
+    return x, y, a, cur
+
+
+def fit_position(pts, a0, n):
+    if len(pts) < 5:
+        return None
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    spread = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+    fit_a = len(pts) >= 12 and spread >= 10.0
+    top = sorted(pts, key=lambda p: -p[2])[: max(3, len(pts) // 4)]
+    sw = sum(p[3] for p in top) or 1.0
+    cands = [(sum(p[0] * p[3] for p in top) / sw, sum(p[1] * p[3] for p in top) / sw)]
+    cands += [(p[0], p[1]) for p in sorted(pts, key=lambda p: -p[2])[:5]]
+    cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+    for dx, dy in ((20, 0), (-20, 0), (0, 20), (0, -20), (35, 35), (-35, 35), (35, -35), (-35, -35)):
+        cands.append((cx + dx, cy + dy))
+    cands.sort(key=lambda c: _cost(pts, c[0], c[1], a0, n))
+    best = None
+    for c in cands[:5]:
+        r = _lm(pts, c[0], c[1], a0, n, fit_a)
+        if best is None or r[3] < best[3]:
+            best = r
+    x, y, a, _ = best
+    k = 10.0 * n / math.log(10.0)
+    h = [[0.0] * 3 for _ in range(3)]
+    sq = sw2 = 0.0
+    for px, py, r, w in pts:
+        dx, dy = x - px, y - py
+        s = dx * dx + dy * dy + 1.0
+        e = r - (a - 5.0 * n * math.log10(s))
+        sq += w * e * e
+        sw2 += w
+        j = (k * dx / s, k * dy / s, -1.0 if fit_a else 0.0)
+        for i in range(3):
+            for q in range(3):
+                h[i][q] += w * j[i] * j[q]
+    rms = math.sqrt(sq / max(sw2, 1e-9))
+    sig = max(rms, 4.0)
+    det = h[0][0] * h[1][1] - h[0][1] * h[1][0]
+    if det < 1e-9:
+        radius = 99.0
+    else:
+        cxx, cyy, cxy = h[1][1] / det * sig * sig, h[0][0] / det * sig * sig, -h[0][1] / det * sig * sig
+        lam = (cxx + cyy) / 2.0 + math.sqrt(((cxx - cyy) / 2.0) ** 2 + cxy * cxy)
+        radius = min(99.0, max(2.0, 2.0 * math.sqrt(max(lam, 0.0))))
+    nn = float(len(pts))
+    mx_, my_ = sum(xs) / nn, sum(ys) / nn
+    sxx = sum((v - mx_) ** 2 for v in xs) / nn
+    syy = sum((v - my_) ** 2 for v in ys) / nn
+    sxy = sum((px_ - mx_) * (py_ - my_) for px_, py_ in zip(xs, ys)) / nn
+    half = (sxx + syy) / 2.0
+    lmin = half - math.sqrt(max(0.0, half * half - (sxx * syy - sxy * sxy)))
+    width = 4.0 * math.sqrt(max(lmin, 0.0))
+    ok = len(pts) >= 6 and spread >= 5.0 and width >= 4.0 and radius <= 25.0 and rms <= 8.0
+    return {"x": x, "y": y, "a": a, "rms": rms, "radius": radius, "npts": len(pts),
+            "spread": spread, "width": width, "ok": ok}
+
+
+def kalman_rssi(dev, z, now=None):
+    now = time.time() if now is None else now
+    if "kx" not in dev:
+        dev["kx"], dev["kp"], dev["kout"], dev["kt"] = float(z), 12.0, 0, now
+        return float(z)
+    dt = max(0.05, min(3.0, now - dev.get("kt", now)))
+    dev["kt"] = now
+    dev["kp"] += 0.6 * dt / 0.35
+    if abs(z - dev["kx"]) > 14.0 and dev["kout"] < 2:
+        dev["kout"] += 1
+        return dev["kx"]
+    dev["kout"] = 0
+    kg = dev["kp"] / (dev["kp"] + 12.0)
+    dev["kx"] += kg * (z - dev["kx"])
+    dev["kp"] *= (1.0 - kg)
+    return dev["kx"]
+
+
+RADAR_HTML_HEAD = (
+    '<!doctype html><html><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">'
+    '<style>*{box-sizing:border-box;margin:0;padding:0}'
+    'html,body{width:100%;height:100%;overflow:hidden;background:#05070d;border-radius:24px}'
+    'canvas{display:block;width:100%;height:100%;border-radius:24px}</style></head>'
+    '<body><canvas id="c"></canvas><script>'
+)
+RADAR_HTML_TAIL = '</script></body></html>'
+
+RADAR_JS = r"""(function(){
+'use strict';
+var D = __DATA__;
+var EPOCH = __EPOCH__, ANIM = __ANIM__, SPEED = 1.5;
+var T0 = Date.now();
+var cv = document.getElementById('c');
+var ctx = cv.getContext('2d');
+var W = 360, H = 440, CX = 180, CY = 224, R = 136, DPR = 1;
+var DIRS = ['С','СВ','В','ЮВ','Ю','ЮЗ','З','СЗ'];
+var TAU = Math.PI * 2;
+var HIT = [];
+var CUR = {};
+window.__hit = function(x, y){
+  var best = null, bd = 1e9, i;
+  for (i = 0; i < HIT.length; i++) {
+    var dx = HIT[i].x - x, dy = HIT[i].y - y, dd = Math.sqrt(dx * dx + dy * dy);
+    if (dd < bd) { bd = dd; best = HIT[i]; }
+  }
+  return (best && bd <= 30) ? best.a : null;
+};
+window.__setRange = function(v){ D.range = v; };
+function clamp(v, a, b){ return v < a ? a : (v > b ? b : v); }
+function ease(t){ t = clamp(t, 0, 1); return 1 - Math.pow(1 - t, 3); }
+function rad(d){ return d * Math.PI / 180; }
+function rgba(c, a){ return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+function colFor(r){
+  if (r >= -55) return [94, 255, 176];
+  if (r >= -67) return [76, 215, 255];
+  if (r >= -80) return [140, 150, 255];
+  if (r >= -92) return [214, 120, 255];
+  return [255, 111, 174];
+}
+function ratio(d){ return Math.min(1, Math.sqrt(Math.max(d, 0) / D.range)); }
+function fmtD(d){
+  if (d < 1) return Math.round(d * 100) + ' см';
+  if (d < 10) return d.toFixed(1) + ' м';
+  return Math.round(d) + ' м';
+}
+function polar(deg, r){ var a = rad(deg); return [CX + Math.sin(a) * r, CY - Math.cos(a) * r]; }
+function rrect(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function pill(txt, x, y, fs, tint){
+  ctx.font = fs + 'px sans-serif';
+  var w = ctx.measureText(txt).width + 18, hh = fs + 10;
+  rrect(x - w / 2, y - hh / 2, w, hh, hh / 2);
+  ctx.fillStyle = 'rgba(12,22,44,0.62)'; ctx.fill();
+  ctx.lineWidth = 1; ctx.strokeStyle = tint || 'rgba(170,215,255,0.24)'; ctx.stroke();
+  ctx.fillStyle = 'rgba(228,241,255,0.95)';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(txt, x, y + 0.5);
+}
+function resize(){
+  DPR = window.devicePixelRatio || 1;
+  W = window.innerWidth || 360; H = window.innerHeight || 440;
+  if (W < 10 || H < 10) { W = 360; H = 440; }
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  CX = W / 2; CY = H / 2 + 2;
+  R = Math.max(60, Math.min(W * 0.5 - 44, H * 0.5 - 58));
+}
+function heading(){
+  if (!D.compass) return 0;
+  var t = ease((Date.now() - T0) / ANIM);
+  var d = D.h1 - D.h0;
+  if (d > 180) d -= 360; else if (d < -180) d += 360;
+  return (D.h0 + d * t + 360) % 360;
+}
+function drawBase(){
+  ctx.clearRect(0, 0, W, H);
+  var bg = ctx.createRadialGradient(CX, CY, R * 0.1, CX, CY, R * 1.9);
+  bg.addColorStop(0, '#0e1c38'); bg.addColorStop(0.55, '#081022'); bg.addColorStop(1, '#04060d');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  var g = ctx.createRadialGradient(CX - R * 0.3, CY - R * 0.4, R * 0.1, CX, CY, R);
+  g.addColorStop(0, 'rgba(140,200,255,0.17)'); g.addColorStop(1, 'rgba(60,110,200,0.04)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(CX, CY, R, 0, TAU); ctx.fill();
+  ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(170,215,255,0.30)'; ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.30)'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(CX, CY, R - 3, Math.PI * 1.12, Math.PI * 1.48); ctx.stroke();
+  ctx.lineCap = 'butt';
+}
+function drawRings(){
+  var ks = [0.25, 0.5, 0.75, 1], i, p;
+  ctx.lineWidth = 1;
+  for (i = 0; i < 3; i++) {
+    ctx.strokeStyle = 'rgba(150,205,255,0.14)';
+    ctx.beginPath(); ctx.arc(CX, CY, R * ks[i], 0, TAU); ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(150,205,255,0.07)';
+  for (i = 0; i < 4; i++) {
+    p = polar(i * 45, R);
+    ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(2 * CX - p[0], 2 * CY - p[1]); ctx.stroke();
+  }
+  ctx.font = '10px sans-serif'; ctx.fillStyle = 'rgba(180,220,255,0.58)';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  for (i = 0; i < 4; i++) {
+    p = polar(45, R * ks[i]);
+    ctx.fillText(fmtD(D.range * ks[i] * ks[i]), p[0] + 3, p[1] - 2);
+  }
+}
+function drawCompass(h){
+  var RO = R + 9, a, i, p1, p2, ang, lg;
+  ctx.lineWidth = 1;
+  for (a = 0; a < 360; a += 10) {
+    ang = D.compass ? a - h : a; lg = (a % 30 === 0);
+    p1 = polar(ang, RO); p2 = polar(ang, RO + (lg ? 9 : 5));
+    ctx.strokeStyle = lg ? 'rgba(190,225,255,0.55)' : 'rgba(190,225,255,0.22)';
+    ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
+  }
+  if (!D.compass) return;
+  var L = [['N', 0], ['E', 90], ['S', 180], ['W', 270]];
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (i = 0; i < 4; i++) {
+    var p = polar(L[i][1] - h, RO + 23);
+    ctx.font = 'bold 13px sans-serif';
+    if (i === 0) { ctx.fillStyle = '#ff7a9c'; ctx.shadowColor = 'rgba(255,90,140,0.9)'; ctx.shadowBlur = 8; }
+    else { ctx.fillStyle = 'rgba(205,232,255,0.82)'; }
+    ctx.fillText(L[i][0], p[0], p[1]);
+    ctx.shadowBlur = 0; ctx.shadowColor = 'rgba(0,0,0,0)';
+  }
+}
+function drawFov(){
+  var g = ctx.createRadialGradient(CX, CY, 0, CX, CY, R);
+  g.addColorStop(0, 'rgba(120,220,255,0.20)'); g.addColorStop(1, 'rgba(120,220,255,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(CX, CY);
+  ctx.arc(CX, CY, R, rad(-108), rad(-72)); ctx.closePath(); ctx.fill();
+}
+function drawPetals(h){
+  if (!D.sect) return;
+  for (var i = 0; i < D.sect.length; i++) {
+    var v = D.sect[i]; if (v === null) continue;
+    var n = clamp((v + 100) / 55, 0.06, 1), c = colFor(v);
+    var a0 = (i * 15 - h) - 90, a1 = a0 + 15;
+    var r0 = R * 0.5, r1 = R * (0.5 + 0.46 * n);
+    ctx.fillStyle = rgba(c, 0.30);
+    ctx.beginPath();
+    ctx.arc(CX, CY, r1, rad(a0 + 1), rad(a1 - 1));
+    ctx.arc(CX, CY, r0, rad(a1 - 1), rad(a0 + 1), true);
+    ctx.closePath(); ctx.fill();
+  }
+}
+function drawSweep(){
+  var s = ((Date.now() - EPOCH) / 1000 * SPEED) % TAU;
+  var ca = s - Math.PI / 2, k;
+  ctx.save(); ctx.beginPath(); ctx.arc(CX, CY, R, 0, TAU); ctx.clip();
+  if (ctx.createConicGradient) {
+    var g = ctx.createConicGradient(ca, CX, CY);
+    g.addColorStop(0, 'rgba(110,210,255,0)'); g.addColorStop(0.8, 'rgba(110,210,255,0)');
+    g.addColorStop(1, 'rgba(110,210,255,0.34)');
+    ctx.fillStyle = g; ctx.fillRect(CX - R, CY - R, R * 2, R * 2);
+  } else {
+    for (k = 0; k < 18; k++) {
+      ctx.fillStyle = 'rgba(110,210,255,' + (0.30 * (1 - k / 18)) + ')';
+      ctx.beginPath(); ctx.moveTo(CX, CY);
+      ctx.arc(CX, CY, R, ca - (k + 1) * 0.05, ca - k * 0.05); ctx.closePath(); ctx.fill();
+    }
+  }
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(175,238,255,0.9)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(CX, CY); ctx.lineTo(CX + Math.cos(ca) * R, CY + Math.sin(ca) * R); ctx.stroke();
+  return s;
+}
+function drawTargetArrow(h){
+  for (var i = 0; i < D.dev.length; i++) {
+    var v = D.dev[i];
+    if (!v.t || v.b === null) continue;
+    var a = v.b - h, p0 = polar(a, 16), p1 = polar(a, R * 0.93);
+    var pl = polar(a - 5, R * 0.80), pr = polar(a + 5, R * 0.80);
+    var g = ctx.createLinearGradient(p0[0], p0[1], p1[0], p1[1]);
+    g.addColorStop(0, 'rgba(255,211,107,0.05)'); g.addColorStop(1, 'rgba(255,211,107,0.95)');
+    ctx.strokeStyle = g; ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,211,107,0.95)';
+    ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(pl[0], pl[1]); ctx.lineTo(pr[0], pr[1]); ctx.closePath(); ctx.fill();
+  }
+}
+function drawDevices(h, s, e){
+  var labels = [], i;
+  HIT = [];
+  for (i = 0; i < D.dev.length; i++) {
+    var v = D.dev[i], known = (v.b !== null);
+    var a = known ? (v.b - h) : v.pa;
+    var d = (v.d0 === null) ? v.d : v.d0 + (v.d - v.d0) * e;
+    CUR[v.a] = d;
+    var al = (v.d0 === null) ? e : 1; if (v.st) al *= 0.35;
+    var p = polar(a, ratio(d) * R), c = colFor(v.r);
+    HIT.push({a: v.a, x: p[0], y: p[1]});
+    var sa = ((s - rad(a)) % TAU + TAU) % TAU;
+    var ping = Math.exp(-sa * 1.25);
+    var gr = 9 + 13 * ping + (v.t ? 6 : 0);
+    var g = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], gr * 2.2);
+    g.addColorStop(0, rgba(c, (0.55 + 0.4 * ping) * al)); g.addColorStop(1, rgba(c, 0));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p[0], p[1], gr * 2.2, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(p[0], p[1], 4.2, 0, TAU);
+    if (known) { ctx.fillStyle = rgba(c, al); ctx.fill(); }
+    else { ctx.lineWidth = 1.6; ctx.strokeStyle = rgba(c, 0.95 * al); ctx.stroke(); }
+    if (v.t) {
+      var t = (((Date.now() - EPOCH) / 1000) % 1.4) / 1.4;
+      ctx.beginPath(); ctx.arc(p[0], p[1], 8 + 16 * t, 0, TAU);
+      ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(255,211,107,' + (0.9 * (1 - t) * al) + ')'; ctx.stroke();
+    }
+    if (D.sel && v.a === D.sel) {
+      ctx.beginPath(); ctx.arc(p[0], p[1], 13, 0, TAU);
+      ctx.lineWidth = 2.2; ctx.strokeStyle = 'rgba(120,230,255,0.95)'; ctx.stroke();
+    }
+    if (v.L) labels.push([p, v, d]);
+  }
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  for (i = 0; i < labels.length; i++) {
+    var q = labels[i][0], dv = labels[i][1];
+    var txt = dv.n + '  ' + fmtD(labels[i][2]);
+    ctx.font = '10px sans-serif';
+    var w = ctx.measureText(txt).width + 14;
+    var x = q[0] + 10, y = q[1] - 14;
+    if (x + w > W - 4) x = q[0] - 10 - w;
+    y = clamp(y, 10, H - 10);
+    rrect(x, y - 9, w, 18, 9);
+    ctx.fillStyle = 'rgba(10,18,36,0.66)'; ctx.fill();
+    ctx.lineWidth = 1; ctx.strokeStyle = dv.t ? 'rgba(255,211,107,0.6)' : 'rgba(170,215,255,0.2)'; ctx.stroke();
+    ctx.fillStyle = 'rgba(232,244,255,0.95)'; ctx.fillText(txt, x + 7, y + 0.5);
+  }
+}
+function drawCenter(){
+  var t = (((Date.now() - EPOCH) / 1000) % 1.8) / 1.8;
+  ctx.beginPath(); ctx.arc(CX, CY, 7 + 16 * t, 0, TAU);
+  ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(130,225,255,' + (0.5 * (1 - t)) + ')'; ctx.stroke();
+  var g = ctx.createRadialGradient(CX, CY, 0, CX, CY, 14);
+  g.addColorStop(0, 'rgba(160,235,255,0.9)'); g.addColorStop(1, 'rgba(160,235,255,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(CX, CY, 14, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#e8fbff'; ctx.beginPath(); ctx.arc(CX, CY, 3.6, 0, TAU); ctx.fill();
+}
+function drawChevron(){
+  var y = CY - R - 48;
+  ctx.fillStyle = 'rgba(210,235,255,0.88)';
+  ctx.shadowColor = 'rgba(120,200,255,0.8)'; ctx.shadowBlur = 8;
+  ctx.beginPath(); ctx.moveTo(CX, y + 9); ctx.lineTo(CX - 7, y - 3); ctx.lineTo(CX + 7, y - 3); ctx.closePath(); ctx.fill();
+  ctx.shadowBlur = 0; ctx.shadowColor = 'rgba(0,0,0,0)';
+}
+function pad3(n){ n = Math.round(n) % 360; return (n < 10 ? '00' : (n < 100 ? '0' : '')) + n; }
+function drawHud(h){
+  var txt = D.compass ? (DIRS[Math.floor(((h + 22.5) % 360) / 45)] + '  ' + pad3(h) + '°') : 'компас выкл';
+  pill(txt, CX, H - 16, 12);
+  pill('до ' + (Math.round(D.range * 10) / 10) + ' м', 38, 16, 11);
+  if (D.dev.length === 0) {
+    pill(D.scan ? 'Ищу устройства…' : 'Нажми «Старт»', CX, CY + R * 0.42, 13, 'rgba(120,220,255,0.35)');
+  }
+}
+function drawTargetHud(h){
+  for (var i = 0; i < D.dev.length; i++) {
+    var v = D.dev[i];
+    if (!v.t) continue;
+    var txt = v.n + ' · ' + fmtD(CUR[v.a] !== undefined ? CUR[v.a] : v.d) + ' · ' + v.r + ' dBm';
+    if (v.b !== null && D.compass) {
+      var dl = ((v.b - h + 540) % 360) - 180;
+      txt += Math.abs(dl) < 12 ? ' · ВПЕРЁД' : (dl > 0 ? ' · вправо ' : ' · влево ') + Math.round(Math.abs(dl)) + '°';
+    }
+    pill(txt, CX, 40, 11, 'rgba(255,211,107,0.6)');
+    return;
+  }
+}
+function drawCover(h){
+  if (!D.compass || !D.cov) return;
+  var i, n = 0;
+  ctx.lineWidth = 3; ctx.lineCap = 'butt';
+  for (i = 0; i < D.cov.length; i++) {
+    var a0 = rad(i * 15 - h) - Math.PI / 2, a1 = a0 + rad(15);
+    ctx.beginPath(); ctx.arc(CX, CY, R + 24, a0 + 0.03, a1 - 0.03);
+    if (D.cov[i]) { n++; ctx.strokeStyle = 'rgba(110,240,200,0.9)'; }
+    else ctx.strokeStyle = 'rgba(150,190,255,0.16)';
+    ctx.stroke();
+  }
+  pill((n >= 22 ? '✓ ' : '↻ ') + Math.round(n * 100 / D.cov.length) + '%', W - 44, 16, 11, n >= 22 ? 'rgba(110,240,200,0.5)' : null);
+}
+function frame(){
+  var e = ease((Date.now() - T0) / ANIM);
+  var h = heading();
+  drawBase(); drawRings(); drawFov(); drawPetals(h);
+  var s = drawSweep();
+  drawCover(h); drawCompass(h); drawTargetArrow(h); drawDevices(h, s, e); drawCenter(); drawChevron(); drawHud(h); drawTargetHud(h);
+  requestAnimationFrame(frame);
+}
+window.__updR = function(nd){
+  var i, cur = D.compass ? heading() : nd.h1, nextCur = {};
+  nd.h0 = cur;
+  for (i = 0; i < nd.dev.length; i++) {
+    var a = nd.dev[i].a;
+    nd.dev[i].d0 = (CUR[a] !== undefined) ? CUR[a] : null;
+    nextCur[a] = (CUR[a] !== undefined) ? CUR[a] : nd.dev[i].d;
+  }
+  CUR = nextCur;
+  D = nd; T0 = Date.now();
+};
+window.addEventListener('resize', resize);
+resize();
+frame();
+})();"""
+
+MAP_JS = r"""(function(){
+'use strict';
+var D = __DATA__;
+var cv = document.getElementById('c'), ctx = cv.getContext('2d');
+var W = 360, H = 440, DPR = 1, TAU = Math.PI * 2;
+var cache = {}, dirty = false;
+var HAS_F = ('filter' in ctx);
+function resize(){
+  DPR = window.devicePixelRatio || 1;
+  W = window.innerWidth || 360; H = window.innerHeight || 440;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+function tile(z, x, y){
+  var n = Math.pow(2, z); x = ((x % n) + n) % n;
+  if (y < 0 || y >= n) return null;
+  var k = z + '/' + x + '/' + y, t = cache[k];
+  if (t) return t.ok ? t.img : null;
+  var img = new Image();
+  t = cache[k] = {img: img, ok: false};
+  img.onload = function(){ t.ok = true; dirty = true; };
+  img.onerror = function(){ t.ok = false; };
+  img.src = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/' + z + '/' + y + '/' + x;
+  return null;
+}
+var S = {zf: null, cla: null, clo: null, follow: true, st: 0};
+try { var sv = JSON.parse(localStorage.getItem('blemap') || '{}'); if (sv.zf) S.zf = sv.zf; if (sv.st) S.st = sv.st; if (sv.follow === false) { S.follow = false; S.cla = sv.cla; S.clo = sv.clo; } } catch (e) {}
+function save(){ try { localStorage.setItem('blemap', JSON.stringify({zf: S.zf, st: S.st, follow: S.follow, cla: S.cla, clo: S.clo})); } catch (e) {} }
+var FILTERS = [
+  'grayscale(1) brightness(0.54) contrast(1.6) brightness(0.55)',
+  'grayscale(1) invert(1) brightness(0.9) contrast(1.3)',
+  'grayscale(1) brightness(0.8) contrast(1.1)'
+];
+function wx(lon, z){ return (lon + 180) / 360 * 256 * Math.pow(2, z); }
+function wy(lat, z){ var r = lat * Math.PI / 180; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 256 * Math.pow(2, z); }
+function ilon(x, z){ return x / (256 * Math.pow(2, z)) * 360 - 180; }
+function ilat(y, z){ var n = Math.PI - 2 * Math.PI * y / (256 * Math.pow(2, z)); return Math.atan(Math.sinh(n)) * 180 / Math.PI; }
+var BTN = [];
+function autoZ(){
+  var pts = [], i;
+  if (D.me) pts.push(D.me);
+  for (i = 0; i < D.dv.length; i++) pts.push([D.dv[i][0], D.dv[i][1]]);
+  for (i = 0; i < D.s.length; i++) pts.push([D.s[i][0], D.s[i][1]]);
+  var c0 = D.me || (pts.length ? pts[0] : [55.75, 37.62]), mla = 0, mlo = 0, maxR = 0;
+  for (i = 0; i < pts.length; i++) { mla = Math.max(mla, Math.abs(pts[i][0] - c0[0])); mlo = Math.max(mlo, Math.abs(pts[i][1] - c0[1])); }
+  for (i = 0; i < D.rg.length; i++) maxR = Math.max(maxR, D.rg[i][0]);
+  var span = Math.max(mla * 110574 * 2, mlo * 111320 * Math.cos(c0[0] * Math.PI / 180) * 2, maxR * 2, 40) * 1.4;
+  var mpp = 156543.03 * Math.cos(c0[0] * Math.PI / 180), z = 19, px = Math.min(W, H) * 0.9;
+  while (z > 3 && span / (mpp / Math.pow(2, z)) > px) z--;
+  return z;
+}
+function center(){
+  if (S.follow || S.cla === null) {
+    if (D.me) return [D.me[0], D.me[1]];
+    if (D.est) return [D.est[0], D.est[1]];
+    if (D.dv.length) return [D.dv[0][0], D.dv[0][1]];
+    return S.cla === null ? [55.75, 37.62] : [S.cla, S.clo];
+  }
+  return [S.cla, S.clo];
+}
+var Z = 18, CC = [55.75, 37.62], MPP = 1;
+function proj(lat, lon){ return [W / 2 + wx(lon, Z) - wx(CC[1], Z), H / 2 + wy(lat, Z) - wy(CC[0], Z)]; }
+function mpx(m){ return m / (MPP / Math.pow(2, Z)); }
+function label(txt, x, y, strong){
+  ctx.font = '600 10px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  var w = ctx.measureText(txt).width + 12;
+  ctx.fillStyle = strong ? 'rgba(255,255,255,0.94)' : 'rgba(0,0,0,0.72)';
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y - 8, w, 16, 8); else ctx.rect(x, y - 8, w, 16);
+  ctx.fill();
+  ctx.fillStyle = strong ? '#000' : 'rgba(255,255,255,0.92)'; ctx.fillText(txt, x + 6, y + 0.5);
+}
+function draw(){
+  dirty = false;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.globalAlpha = 1; ctx.setLineDash([]);
+  ctx.fillStyle = '#0b0b0d'; ctx.fillRect(0, 0, W, H);
+  if (S.zf === null) S.zf = autoZ();
+  Z = Math.max(3, Math.min(21, S.zf));
+  CC = center();
+  MPP = 156543.03 * Math.cos(CC[0] * Math.PI / 180);
+  var zi = Math.max(3, Math.min(19, Math.round(Z))), sc = Math.pow(2, Z - zi), ts = 256 * sc;
+  var cx = wx(CC[1], zi) / 256, cy = wy(CC[0], zi) / 256;
+  var x0 = Math.floor(cx - W / 2 / ts), x1 = Math.floor(cx + W / 2 / ts), y0 = Math.floor(cy - H / 2 / ts), y1 = Math.floor(cy + H / 2 / ts);
+  var x, y;
+  for (x = x0; x <= x1; x++) {
+    for (y = y0; y <= y1; y++) {
+      var im = tile(zi, x, y);
+      if (im) {
+        if (HAS_F) ctx.filter = FILTERS[S.st || 0];
+        ctx.drawImage(im, (x - cx) * ts + W / 2, (y - cy) * ts + H / 2, ts + 1, ts + 1);
+        if (HAS_F) ctx.filter = 'none';
+      }
+    }
+  }
+  var k, p;
+  if (D.me) {
+    p = proj(D.me[0], D.me[1]);
+    for (k = 0; k < D.rg.length; k++) {
+      var rr = mpx(D.rg[k][0]);
+      if (rr > 4 && rr < Math.max(W, H) * 1.6) {
+        ctx.beginPath(); ctx.arc(p[0], p[1], rr, 0, TAU);
+        ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.setLineDash([3, 5]); ctx.stroke(); ctx.setLineDash([]);
+        label(D.rg[k][1] + ' ~' + D.rg[k][0] + ' м', p[0] + rr * 0.7071 + 4, p[1] - rr * 0.7071, false);
+      }
+    }
+  }
+  if (D.track.length > 1) {
+    ctx.beginPath(); ctx.lineWidth = 1.6; ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineJoin = 'round';
+    for (k = 0; k < D.track.length; k++) { p = proj(D.track[k][0], D.track[k][1]); if (k) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }
+    ctx.stroke();
+  }
+  for (k = 0; k < D.s.length; k++) {
+    p = proj(D.s[k][0], D.s[k][1]);
+    var a = Math.max(0.18, Math.min(1, (D.s[k][2] + 100) / 50));
+    ctx.beginPath(); ctx.arc(p[0], p[1], 2 + 2.5 * a, 0, TAU);
+    ctx.fillStyle = 'rgba(255,255,255,' + a + ')'; ctx.fill();
+  }
+  for (k = 0; k < D.dv.length; k++) {
+    p = proj(D.dv[k][0], D.dv[k][1]);
+    var r2 = Math.max(7, mpx(D.dv[k][2])), t = D.dv[k][4];
+    ctx.fillStyle = 'rgba(255,255,255,' + (t ? 0.14 : 0.07) + ')'; ctx.beginPath(); ctx.arc(p[0], p[1], r2, 0, TAU); ctx.fill();
+    ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(255,255,255,' + (t ? 0.9 : 0.5) + ')'; ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
+    var s = t ? 8 : 5.5;
+    ctx.beginPath(); ctx.moveTo(p[0], p[1] - s); ctx.lineTo(p[0] + s, p[1]); ctx.lineTo(p[0], p[1] + s); ctx.lineTo(p[0] - s, p[1]); ctx.closePath();
+    ctx.fillStyle = t ? '#fff' : 'rgba(255,255,255,0.8)'; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = '#000'; ctx.stroke();
+    label(D.dv[k][3], p[0] + s + 4, p[1], !!t);
+    if (t && D.me) {
+      var q = proj(D.me[0], D.me[1]);
+      ctx.beginPath(); ctx.moveTo(q[0], q[1]); ctx.lineTo(p[0], p[1]);
+      ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.setLineDash([2, 5]); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+  if (D.me) {
+    p = proj(D.me[0], D.me[1]);
+    var ar = Math.max(6, mpx(D.me[2]));
+    ctx.fillStyle = 'rgba(255,255,255,0.09)'; ctx.beginPath(); ctx.arc(p[0], p[1], ar, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1; ctx.stroke();
+    if (D.hd !== null) {
+      var an2 = (D.hd - 90) * Math.PI / 180, L = 50;
+      var g2 = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], L);
+      g2.addColorStop(0, 'rgba(255,255,255,0.55)'); g2.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g2; ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.arc(p[0], p[1], L, an2 - 0.42, an2 + 0.42); ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(p[0], p[1], 6.5, 0, TAU); ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = '#000'; ctx.stroke();
+  }
+  ctx.font = '10px sans-serif'; ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = 'rgba(255,255,255,0.42)'; ctx.textAlign = 'right';
+  ctx.fillText('© Esri, OpenStreetMap', W - 6, H - 6);
+  var m = 10;
+  while (mpx(m) < 50) m *= (String(m).charAt(0) === '2' ? 2.5 : 2);
+  var bar = mpx(m); ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(10, H - 14); ctx.lineTo(10 + bar, H - 14); ctx.moveTo(10, H - 18); ctx.lineTo(10, H - 10); ctx.moveTo(10 + bar, H - 18); ctx.lineTo(10 + bar, H - 10); ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.textAlign = 'left'; ctx.fillText(m + ' м', 14, H - 20);
+  if (!D.me) {
+    ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(16, H / 2 - 22, W - 32, 44, 22); else ctx.rect(16, H / 2 - 22, W - 32, 44); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = '13px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(D.msg, W / 2, H / 2 + 4);
+  } else if (D.note) {
+    ctx.fillStyle = 'rgba(0,0,0,0.62)'; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(8, 8, W - 64, 26, 13); else ctx.rect(8, 8, W - 64, 26); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.9)'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(D.note, W / 2 - 24, 21);
+  }
+  if (D.info && D.me) {
+    ctx.font = '600 10px sans-serif';
+    for (k = 0; k < D.info.length; k++) {
+      var tx = D.info[k];
+      while (tx.length > 8 && ctx.measureText(tx).width > W - 76) tx = tx.slice(0, -2);
+      if (tx !== D.info[k]) tx += '…';
+      label(tx, 8, H - 38 - (D.info.length - 1 - k) * 20, false);
+    }
+  }
+  drawBtns();
+}
+function drawBtns(){
+  BTN = [];
+  var names = ['+', '\u2212', '\u25CE', 'Aa'], k, bx = W - 40, by = 40;
+  for (k = 0; k < 4; k++) {
+    var y = by + k * 42;
+    if (k === 2 && S.follow) { continue; }
+    BTN.push([bx, y, 32, 32, k]);
+    ctx.fillStyle = 'rgba(0,0,0,0.72)'; ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(bx, y, 32, 32, 10); else ctx.rect(bx, y, 32, 32);
+    ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.font = (k === 3 ? '600 12px' : '600 18px') + ' sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(names[k], bx + 16, y + 17);
+  }
+}
+var ptr = {}, last = null, moved = false, tapT = 0;
+function dist2(){ var k = Object.keys(ptr); if (k.length < 2) return 0; var a = ptr[k[0]], b = ptr[k[1]]; return Math.hypot(a.x - b.x, a.y - b.y); }
+function setZ(z){ S.zf = Math.max(3, Math.min(21, z)); save(); dirty = true; }
+function panBy(dx, dy){
+  var c = center(), z = Z;
+  var nx = wx(c[1], z) - dx, ny = wy(c[0], z) - dy;
+  S.cla = ilat(ny, z); S.clo = ilon(nx, z); S.follow = false; save(); dirty = true;
+}
+cv.style.touchAction = 'none';
+cv.addEventListener('pointerdown', function(e){
+  cv.setPointerCapture(e.pointerId);
+  ptr[e.pointerId] = {x: e.clientX, y: e.clientY};
+  moved = false;
+  if (Object.keys(ptr).length === 1) {
+    for (var k = 0; k < BTN.length; k++) {
+      var b = BTN[k];
+      if (e.clientX >= b[0] && e.clientX <= b[0] + b[2] && e.clientY >= b[1] && e.clientY <= b[1] + b[3]) {
+        if (b[4] === 0) setZ(Z + 1);
+        else if (b[4] === 1) setZ(Z - 1);
+        else if (b[4] === 2) { S.follow = true; S.zf = null; save(); dirty = true; }
+        else { S.st = ((S.st || 0) + 1) % FILTERS.length; save(); dirty = true; }
+        moved = true;
+        return;
+      }
+    }
+  }
+  last = dist2();
+  e.preventDefault();
+});
+cv.addEventListener('pointermove', function(e){
+  var p = ptr[e.pointerId];
+  if (!p) return;
+  var n = Object.keys(ptr).length;
+  if (n === 1) {
+    var dx = e.clientX - p.x, dy = e.clientY - p.y;
+    if (Math.abs(dx) + Math.abs(dy) > 1) { moved = true; panBy(dx, dy); }
+    p.x = e.clientX; p.y = e.clientY;
+  } else if (n === 2) {
+    p.x = e.clientX; p.y = e.clientY;
+    var d = dist2();
+    if (last > 10 && d > 10) { setZ(Z + Math.log(d / last) / Math.LN2); }
+    last = d; moved = true;
+  }
+  e.preventDefault();
+});
+function up(e){
+  delete ptr[e.pointerId];
+  if (!moved && Object.keys(ptr).length === 0) {
+    var t = Date.now();
+    if (t - tapT < 320) setZ(Z + 1);
+    tapT = t;
+  }
+  last = dist2();
+}
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+cv.addEventListener('wheel', function(e){ setZ(Z - e.deltaY * 0.002); e.preventDefault(); }, {passive: false});
+window.__upd = function(d){ D = d; dirty = true; };
+function loop(){ if (dirty) draw(); requestAnimationFrame(loop); }
+window.addEventListener('resize', function(){ resize(); dirty = true; });
+resize(); draw(); loop();
+})();"""
+
+
+class BleRadarLocator(BasePlugin):
+    MAX_DEVICES = 80
+    MAX_RADAR = 40
+    MAX_LOGS = 400
+    LOG_UI_LINES = 60
+    PRUNE_AFTER_SEC = 30
+    STALE_AFTER_SEC = 6
+    WEBVIEW_HEIGHT = 440
+    REF_RSSI_1M = -59
+    RSSI_ALPHA = 0.35
+    HEADING_LPF = 0.35
+    HEADING_REFRESH_DEG = 2.0
+    TEXT_REFRESH_SEC = 6.0
+    GPS_MAX_ACC = 35.0
+    GPS_MAX_AGE = 12.0
+    GPS_CACHE_MAX_AGE = 60.0
+    FILE_LOG = "ble_radar_logs.txt"
+    FILE_CSV = "ble_radar_devices.csv"
+    EXPORT_DIR = "/sdcard/Download"
+
+    def __init__(self):
+        super().__init__()
+        self._ready = False
+        self._scanning = False
+        self._scan_id = "ble_radar_scan"
+        self._devices = {}
+        self._lock = threading.Lock()
+        self._logs = []
+        self._log_lock = threading.RLock()
+        self._ble_cb = None
+        self._compass_enabled = True
+        self._compass_id = None
+        self._compass_listener = None
+        self._compass_attempts = 0
+        self._compass_failed = False
+        self._heading = 0.0
+        self._heading_valid = False
+        self._heading_refreshed = 0.0
+        self._last_push = 0.0
+        self._push_ref_r = None
+        self._push_ref = None
+        self._page = "radar"
+        self._sort = "rssi"
+        self._min_rssi = -100
+        self._search = ""
+        self._env = "room"
+        self._range = 30
+        self._zoom = 30.0
+        self._cov = [0] * SECTORS
+        self._cov_t = [0.0] * SECTORS
+        self._sect_origin = None
+        self._hoff = 0.0
+        self._pick = None
+        self._tp_t = 0.0
+        self._tp_h = None
+        self._tp_view = None
+        self._tp_keep = None
+        self._tp_refs = []
+        self._target = None
+        self._hide_stale = True
+        self._mask_debug_coords = True
+        self._whitelist = []
+        self._blacklist = []
+        self._last_debug = None
+        self._dump_busy = False
+        self._last_err = ""
+        self._batches = 0
+        self._unique = 0
+        self._last_refresh = 0.0
+        self._ui_lock = threading.Lock()
+        self._epoch_ms = int(time.time() * 1000)
+        self._html_sig = None
+        self._html_cache = ""
+        self._sent = {"h": 0.0, "d": {}}
+        self._gps_enabled = True
+        self._gyro_enabled = True
+        self._gps_listener = None
+        self._gps_mgr = None
+        self._gps_on = False
+        self._gps_err = ""
+        self._loc = None
+        self._org = None
+        self._track = []
+        self._decl = 0.0
+        self._decl_t = 0.0
+        self._gyro_id = None
+        self._gyro_listener = None
+        self._gyro_rate = 0.0
+        self._map_sig = None
+        self._map_t = 0.0
+        self._map_cache = ""
+
+    def on_plugin_load(self):
+        self._compass_enabled = bool(self._setting("compass_enabled", True))
+        self._hide_stale = bool(self._setting("hide_stale", True))
+        self._mask_debug_coords = bool(self._setting("mask_debug_coords", True))
+        try:
+            self._whitelist = list(self._setting("whitelist", []) or [])
+            self._blacklist = list(self._setting("blacklist", []) or [])
+        except Exception:
+            self._whitelist, self._blacklist = [], []
+        try:
+            self._hoff = float(self._setting("heading_offset", 0.0)) % 360.0
+        except Exception:
+            self._hoff = 0.0
+        env = str(self._setting("env", "room"))
+        if env in [e[0] for e in ENVS]:
+            self._env = env
+        rng = self._setting("range", 30)
+        try:
+            rng = int(rng)
+        except Exception:
+            rng = 30
+        self._range = rng if 5 <= rng <= 60 else 30
+        self._zoom = float(self._range)
+        try:
+            mr = int(self._setting("min_rssi", -100))
+            self._min_rssi = mr if mr in MIN_RSSIS else -100
+        except Exception:
+            self._min_rssi = -100
+        sort = str(self._setting("sort", "rssi"))
+        if sort in [k for k, _ in SORTS]:
+            self._sort = sort
+        self._gps_enabled = bool(self._setting("gps_enabled", True))
+        self._gyro_enabled = bool(self._setting("gyro_enabled", True))
+        self._ready = True
+        self.add_module(title="BLE Radar Locator", description="BLE-радар и поиск цели по RSSI/GPS",
+                        icon="radar", screen="main", section="PLUGINS")
+        self._log("ok", "BLE Radar Locator v3.3.1 загружен")
+
+    def on_plugin_unload(self):
+        self._shutdown()
+
+    def on_plugin_disable(self):
+        self._shutdown()
+
+    def _setting(self, key, default=None):
+        try:
+            v = self.get_setting(key, default)
+            return default if v is None else v
+        except Exception:
+            return default
+
+    def _log(self, level, msg):
+        try:
+            t = time.strftime("%H:%M:%S")
+            text = str(msg)[:300]
+            if level == "err":
+                self._last_err = "[{}] {}".format(t, text)
+            with self._log_lock:
+                self._logs.append((level, t, text))
+                if len(self._logs) > self.MAX_LOGS:
+                    del self._logs[: len(self._logs) - self.MAX_LOGS]
+        except Exception:
+            pass
+
+    def _format_logs(self):
+        with self._log_lock:
+            items = list(self._logs)
+        if not items:
+            return "(логи пусты)"
+        return "\n".join("[{}] {}: {}".format(t, l.upper(), m) for l, t, m in items)
+
+    def _clear_logs(self):
+        with self._log_lock:
+            self._logs = []
+        self._last_err = ""
+        self._log("info", "Логи очищены")
+
+    def _copy_logs(self):
+        try:
+            ok = self.api.getAndroid().clipboardSet(self._format_logs())
+            self.toast("Логи скопированы" if ok else "Не удалось скопировать")
+        except Exception as e:
+            self._log("err", "copy: " + str(e))
+
+    def _write_file(self, filename, text):
+        path = self.EXPORT_DIR.rstrip("/") + "/" + filename
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            return path
+        except Exception as e:
+            self._log("warn", "Download недоступен: " + str(e)[:100])
+        try:
+            android = self.api.getAndroid()
+            if android.filesWrite(filename, text):
+                return str(android.pluginFilesDir()) + "/" + filename
+        except Exception as e:
+            self._log("err", "filesWrite: " + str(e)[:100])
+        return None
+
+    def _export_logs(self):
+        path = self._write_file(self.FILE_LOG, self._format_logs())
+        self.toast("Сохранено: " + path if path else "Ошибка экспорта")
+
+    def _csv_text(self):
+        devices = self._sorted_devices()
+        if not devices:
+            return None
+        now = time.time()
+        lines = ["address,name,rssi_smooth,rssi_last,distance_m,bearing_deg,seen,last_seen_ago_s"]
+        for d in devices:
+            name = (d.get("name") or "").replace(",", " ").replace("\n", " ")
+            brg, _ = self._bearing(d)
+            lines.append("{},{},{:.1f},{},{:.2f},{},{},{}".format(
+                d["address"], name, d["rssi_smooth"], d["rssi"], self._distance(d),
+                "" if brg is None else int(round(brg)), d["seen"], int(now - d["last_seen"])))
+        return "\n".join(lines)
+
+    def _export_csv(self):
+        text = self._csv_text()
+        if text is None:
+            self.toast("Список пуст")
+            return
+        path = self._write_file(self.FILE_CSV, text)
+        self.toast("CSV: " + path if path else "Ошибка записи CSV")
+
+    def _share_csv(self):
+        text = self._csv_text()
+        if text is None:
+            self.toast("Список пуст")
+            return
+        try:
+            ok = self.api.getAndroid().shareText(text, "BLE Radar CSV")
+            if not ok:
+                self.toast("Не удалось открыть «Поделиться»")
+        except Exception as e:
+            self._log("err", "share: " + str(e)[:120])
+
+    def _shutdown(self):
+        self._ready = False
+        self._stop_scan_internal()
+        self._stop_compass()
+        self._stop_gps()
+        self._stop_gyro()
+        self._ble_cb = None
+        self._tp_view = None
+        self._tp_keep = None
+        self._tp_refs = []
+
+    def _refresh(self, force=False):
+        if not self._ready:
+            return
+        try:
+            now = time.time()
+            page = self._page
+            live = (not force) and page in ("radar", "map")
+            with self._ui_lock:
+                if live:
+                    if now - self._last_push < (0.3 if page == "radar" else 1.0):
+                        return
+                    self._last_push = now
+                else:
+                    if not force and now - self._last_refresh < 0.8:
+                        return
+                    self._last_refresh = now
+            if live:
+                ok = self._push_radar() if page == "radar" else self._push_map()
+                if ok:
+                    self._heading_refreshed = self._heading
+                    if page == "radar" and now - self._last_refresh >= self.TEXT_REFRESH_SEC:
+                        self._last_refresh = now
+                        self.refresh()
+                    return
+                with self._ui_lock:
+                    if now - self._last_refresh < 1.0:
+                        return
+                    self._last_refresh = now
+            self.refresh()
+        except Exception:
+            pass
+
+    def _js_json(self, obj):
+        text = json.dumps(obj, ensure_ascii=False)
+        return (text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+                .replace(chr(0x2028), "\\u2028").replace(chr(0x2029), "\\u2029"))
+
+    def _push_radar(self):
+        if self._page != "radar":
+            return False
+        v = self._tp_view
+        try:
+            ok = v is not None and v.isAttachedToWindow() and v.isShown()
+        except Exception:
+            ok = False
+        if not ok:
+            self._ensure_tap()
+            return False
+        js = "window.__updR && window.__updR(" + self._js_json(self._radar_payload()) + ")"
+        try:
+            from java import jclass, dynamic_proxy
+            if self._tp_h is None:
+                self._tp_h = jclass("android.os.Handler")(jclass("android.os.Looper").getMainLooper())
+
+            class _R(dynamic_proxy(jclass("java.lang.Runnable"))):
+                def run(me):
+                    try:
+                        v.evaluateJavascript(js, None)
+                    except Exception:
+                        pass
+
+            self._push_ref_r = _R()
+            self._tp_h.post(self._push_ref_r)
+            return True
+        except Exception as e:
+            self._log("err", "push radar: " + str(e)[:100])
+            return False
+
+    def _cb(self, fn, *args):
+        def handler(*_a, **_k):
+            if not self._ready:
+                return None
+            try:
+                return fn(*args)
+            except Exception as e:
+                self._log("err", "callback: " + str(e)[:200])
+            finally:
+                self._refresh(True)
+        return handler
+
+    def _cbv(self, fn):
+        def handler(value=None, *_a, **_k):
+            if not self._ready:
+                return None
+            try:
+                return fn(value)
+            except Exception as e:
+                self._log("err", "callback: " + str(e)[:200])
+            finally:
+                self._refresh(True)
+        return handler
+
+    def _switch_page(self, new_page):
+        if new_page != self._page:
+            self._page = new_page
+            # Сбрасываем ссылку на WebView, чтобы пуш не улетел в старую вкладку
+            self._tp_view = None
+            self._tp_t = 0.0
+            self._html_sig = None
+
+    def _set_page(self, idx):
+        try:
+            np = PAGES[int(idx)]
+        except Exception:
+            np = "radar"
+        self._switch_page(np)
+
+    def _set_sort(self, value):
+        value = str(value)
+        if value in [k for k, _ in SORTS]:
+            self._sort = value
+            self.set_setting("sort", value)
+
+    def _set_min_rssi(self, value):
+        v = int(value)
+        self._min_rssi = v
+        self.set_setting("min_rssi", v)
+
+    def _set_search(self, value):
+        self._search = str(value or "").strip()
+
+    def _set_env(self, value):
+        value = str(value)
+        if value in [e[0] for e in ENVS]:
+            self._env = value
+            self.set_setting("env", value)
+
+    def _pick_dialog(self, ui):
+        if not self._pick:
+            return None
+        dev = None
+        for d in self._snapshot():
+            if d["address"] == self._pick:
+                dev = d
+                break
+        if dev is not None:
+            info = "{}\n{}\n~{} · {:.0f} dBm".format(dev.get("name") or "Без имени", dev["address"],
+                                                     self._dist_text(self._distance(dev)), dev["rssi_smooth"])
+        else:
+            info = str(self._pick)
+        return ui.alert_dialog(True, "Это та точка?",
+                               info + "\n\nВыбранная точка подсвечена на радаре голубым кольцом. Скопировать MAC-адрес?",
+                               confirm_text="Копировать", dismiss_text="Отмена",
+                               on_confirm=self._cb(self._copy_pick), on_dismiss=self._cb(self._clear_pick))
+
+    def _copy_pick(self):
+        addr = self._pick
+        self._pick = None
+        if not addr:
+            return
+        try:
+            ok = self.api.getAndroid().clipboardSet(str(addr))
+            self.toast("MAC скопирован" if ok else "Не удалось скопировать")
+        except Exception as e:
+            self._log("err", "copy: " + str(e)[:120])
+
+    def _clear_pick(self):
+        self._pick = None
+
+    def _ensure_tap(self):
+        now = time.time()
+        if now - self._tp_t < 1.0:
+            return
+        self._tp_t = now
+        try:
+            from java import jclass, dynamic_proxy
+            if self._tp_h is None:
+                self._tp_h = jclass("android.os.Handler")(jclass("android.os.Looper").getMainLooper())
+            plugin = self
+
+            class _R(dynamic_proxy(jclass("java.lang.Runnable"))):
+                def run(me):
+                    try:
+                        plugin._attach_tap()
+                    except Exception as e:
+                        plugin._log("err", "tap: " + str(e)[:120])
+
+            self._tp_h.postDelayed(_R(), 300)
+        except Exception as e:
+            self._log("err", "tap: " + str(e)[:120])
+
+    def _attach_tap(self):
+        act = self.api.getActivity()
+        if act is None:
+            return
+        v = self._tp_view
+        try:
+            if v is not None and v.isAttachedToWindow() and v.isShown():
+                return
+        except Exception:
+            pass
+        self._tp_view = None
+        from java import jclass, cast
+        VG = jclass("android.view.ViewGroup")
+        WV = jclass("android.webkit.WebView")
+        Cls = jclass("java.lang.Class")
+        VGc = Cls.forName("android.view.ViewGroup")
+        WVc = Cls.forName("android.webkit.WebView")
+        stack = [act.getWindow().getDecorView()]
+        while stack:
+            x = stack.pop()
+            if WVc.isInstance(x):
+                if x.isShown():
+                    self._hook_tap(cast(WV, x))
+                    return
+                continue
+            if VGc.isInstance(x):
+                g = cast(VG, x)
+                for i in range(g.getChildCount()):
+                    stack.append(g.getChildAt(i))
+
+    def _hook_tap(self, wv):
+        from java import jclass, dynamic_proxy
+        plugin = self
+        dens = float(wv.getResources().getDisplayMetrics().density)
+        slop = float(jclass("android.view.ViewConfiguration").get(wv.getContext()).getScaledTouchSlop())
+        st = {"x": 0.0, "y": 0.0, "t": 0.0, "bad": True}
+
+        class _VC(dynamic_proxy(jclass("android.webkit.ValueCallback"))):
+            def onReceiveValue(me, value):
+                try:
+                    plugin._on_hit(value)
+                except Exception as e:
+                    plugin._log("err", "hit: " + str(e)[:120])
+
+        class _T(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
+            def onTouch(me, v, ev):
+                try:
+                    if plugin._page != "radar":
+                        return False
+                    act = int(ev.getActionMasked())
+                    if act == 0:
+                        st["x"], st["y"], st["t"], st["bad"] = float(ev.getX()), float(ev.getY()), time.time(), False
+                    elif act == 5:
+                        st["bad"] = True
+                    elif act == 2:
+                        if abs(float(ev.getX()) - st["x"]) > slop or abs(float(ev.getY()) - st["y"]) > slop:
+                            st["bad"] = True
+                    elif act == 3:
+                        st["bad"] = True
+                    elif act == 1 and not st["bad"] and time.time() - st["t"] < 0.4:
+                        cb = _VC()
+                        plugin._tp_refs = [cb]
+                        v.evaluateJavascript("window.__hit && window.__hit(%.1f, %.1f)" % (st["x"] / dens, st["y"] / dens), cb)
+                except Exception:
+                    pass
+                return False
+
+        tch = _T()
+        wv.setOnTouchListener(tch)
+        self._tp_view = wv
+        self._tp_keep = tch
+
+    def _on_hit(self, value):
+        if value is None:
+            return
+        v = json.loads(str(value))
+        if isinstance(v, str) and v:
+            self._pick = v
+            self._refresh(True)
+
+    def _set_range(self, value):
+        try:
+            v = int(round(float(value)))
+        except Exception:
+            return
+        v = max(5, min(60, v))
+        self._range = v
+        self._zoom = float(v)
+        self.set_setting("range", v)
+
+    def _clear_all_sectors_locked(self):
+        self._cov = [0] * SECTORS
+        self._cov_t = [0.0] * SECTORS
+        self._sect_origin = None
+        for d in self._devices.values():
+            d["sect"] = [None] * SECTORS
+            d["samp"] = [[] for _ in range(SECTORS)]
+
+    def _reset_cov(self):
+        with self._lock:
+            self._clear_all_sectors_locked()
+        self.toast("Оборот начат заново")
+
+    def _set_forward(self):
+        if not (self._compass_enabled and self._heading_valid):
+            self.toast("Включи компас и дождись показаний")
+            return
+        self._hoff = float(self._heading) % 360.0
+        self.set_setting("heading_offset", self._hoff)
+        with self._lock:
+            self._clear_all_sectors_locked()
+        self._log("info", "«Вперёд» = {:.0f}° компаса".format(self._hoff))
+        self.toast("Текущее направление телефона принято за «вперёд»")
+
+    def _reset_forward(self):
+        self._hoff = 0.0
+        self.set_setting("heading_offset", 0.0)
+        with self._lock:
+            self._clear_all_sectors_locked()
+        self._log("info", "«Вперёд» сброшено: север сверху по компасу")
+
+    def _set_compass(self, checked):
+        self._compass_enabled = bool(checked)
+        self.set_setting("compass_enabled", self._compass_enabled)
+        if self._compass_enabled:
+            self._compass_failed = False
+            self._compass_attempts = 0
+            self._start_compass()
+        else:
+            self._stop_compass()
+            self._heading_valid = False
+        self._log("info", "Компас " + ("включён" if self._compass_enabled else "выключен"))
+
+    def _set_target(self, address):
+        self._target = address
+        self._switch_page("radar")
+        self._log("info", "Цель: " + str(address))
+
+    def _clear_target(self):
+        self._target = None
+
+    def _clear_devices(self):
+        with self._lock:
+            self._devices = {}
+            self._target = None
+            self._clear_all_sectors_locked()
+        self._unique = 0
+        self._log("info", "Список очищен")
+
+    def _make_listener(self, fn):
+        try:
+            from java import dynamic_proxy, jclass
+            Function1 = jclass("kotlin.jvm.functions.Function1")
+            try:
+                unit = jclass("kotlin.Unit").INSTANCE
+            except Exception:
+                unit = None
+
+            class _Listener(dynamic_proxy(Function1)):
+                def __init__(self, callback):
+                    super().__init__()
+                    self._callback = callback
+
+                def invoke(self, arg):
+                    try:
+                        self._callback(arg)
+                    except Exception:
+                        pass
+                    return unit
+
+            return _Listener(fn)
+        except Exception as e:
+            self._log("warn", "dynamic_proxy: " + str(e)[:100])
+            return fn
+
+    def _start_compass(self):
+        if not self._compass_enabled or self._compass_id is not None or self._compass_failed:
+            return
+        if self._compass_attempts >= 3:
+            self._compass_failed = True
+            self._log("warn", "Компас отключён после 3 попыток")
+            return
+        self._compass_attempts += 1
+        try:
+            android = self.api.getAndroid()
+            listener = self._make_listener(self._on_sensor)
+            sid = android.sensorStart(11, listener)
+            if sid:
+                self._compass_id = str(sid)
+                self._compass_listener = listener
+                self._log("ok", "Компас запущен (" + self._compass_id + ")")
+            else:
+                self._compass_failed = True
+                self._log("warn", "Нет датчика вектора вращения")
+        except Exception as e:
+            self._log("warn", "Компас: " + str(e)[:160])
+
+    def _stop_compass(self):
+        sid = self._compass_id
+        self._compass_id = None
+        self._compass_listener = None
+        if sid is None:
+            return
+        try:
+            self.api.getAndroid().sensorStop(sid)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _azimuth(x, y, z, w):
+        r01 = 2.0 * (x * y - w * z)
+        r11 = 1.0 - 2.0 * (x * x + z * z)
+        r02 = 2.0 * (x * z + w * y)
+        r12 = 2.0 * (y * z - w * x)
+        ex, ny = r01 - r02, r11 - r12
+        if abs(ex) + abs(ny) < 1e-6:
+            ex, ny = r01, r11
+        return math.degrees(math.atan2(ex, ny)) % 360.0
+
+    def _on_sensor(self, payload):
+        try:
+            data = json.loads(str(payload)) if not isinstance(payload, dict) else payload
+            vals = data.get("values") or []
+            if len(vals) < 3:
+                return
+            x, y, z = float(vals[0]), float(vals[1]), float(vals[2])
+            w = float(vals[3]) if len(vals) >= 4 else math.sqrt(max(0.0, 1.0 - x * x - y * y - z * z))
+            az = self._azimuth(x, y, z, w)
+            if not math.isfinite(az):
+                return
+            if not self._heading_valid:
+                self._heading = az
+                self._heading_valid = True
+            else:
+                diff = (az - self._heading + 540.0) % 360.0 - 180.0
+                alpha = min(0.85, self.HEADING_LPF + 0.30 * self._gyro_rate) if self._gyro_id else self.HEADING_LPF
+                self._heading = (self._heading + alpha * diff) % 360.0
+            if self._compass_enabled and self._page in ("radar", "map"):
+                d = abs((self._heading - self._heading_refreshed + 540.0) % 360.0 - 180.0)
+                if d >= (self.HEADING_REFRESH_DEG if self._page == "radar" else 5.0):
+                    self._refresh(False)
+        except Exception:
+            pass
+
+    def _start_gyro(self):
+        if not self._gyro_enabled or self._gyro_id is not None:
+            return
+        try:
+            listener = self._make_listener(self._on_gyro)
+            sid = self.api.getAndroid().sensorStart(4, listener)
+            if sid:
+                self._gyro_id = str(sid)
+                self._gyro_listener = listener
+                self._log("ok", "Гироскоп запущен")
+            else:
+                self._log("warn", "Нет гироскопа")
+        except Exception as e:
+            self._log("warn", "Гироскоп: " + str(e)[:120])
+
+    def _stop_gyro(self):
+        sid = self._gyro_id
+        self._gyro_id = None
+        self._gyro_listener = None
+        self._gyro_rate = 0.0
+        if sid is None:
+            return
+        try:
+            self.api.getAndroid().sensorStop(sid)
+        except Exception:
+            pass
+
+    def _on_gyro(self, payload):
+        try:
+            data = json.loads(str(payload)) if not isinstance(payload, dict) else payload
+            v = data.get("values") or []
+            if len(v) < 3:
+                return
+            r = math.sqrt(float(v[0]) ** 2 + float(v[1]) ** 2 + float(v[2]) ** 2)
+            self._gyro_rate = 0.7 * self._gyro_rate + 0.3 * r
+        except Exception:
+            pass
+
+    def _start_gps(self):
+        if not self._gps_enabled or self._gps_on:
+            return
+        try:
+            from java import jclass, dynamic_proxy, jlong, jfloat
+            ctx = self.api.getContext()
+            mgr = ctx.getSystemService("location")
+            LL = jclass("android.location.LocationListener")
+            plugin = self
+
+            class _L(dynamic_proxy(LL)):
+                def onLocationChanged(me, loc):
+                    try:
+                        if hasattr(loc, "size"):
+                            loc = loc.get(loc.size() - 1)
+                        plugin._on_location(loc, from_cache=False)
+                    except Exception:
+                        pass
+
+                def onProviderEnabled(me, p):
+                    pass
+
+                def onProviderDisabled(me, p):
+                    pass
+
+                def onStatusChanged(me, p, st, ex):
+                    pass
+
+            lis = _L()
+            looper = jclass("android.os.Looper").getMainLooper()
+            started = False
+            for prov in ("gps", "network"):
+                try:
+                    mgr.requestLocationUpdates(prov, jlong(500), jfloat(0.0), lis, looper)
+                    started = True
+                except Exception as e:
+                    self._gps_err = type(e).__name__ + ": " + str(e)[:80]
+                    self._log("warn", "GPS " + prov + ": " + self._gps_err)
+            if started:
+                self._gps_mgr, self._gps_listener, self._gps_on = mgr, lis, True
+                self._gps_err = ""
+                try:
+                    cands = []
+                    for prov in ("gps", "network"):
+                        try:
+                            lk = mgr.getLastKnownLocation(prov)
+                            if lk is not None:
+                                cands.append(lk)
+                        except Exception:
+                            pass
+                    now = time.time()
+                    best = None
+                    best_score = None
+                    for lk in cands:
+                        t_ms = float(lk.getTime()) if hasattr(lk, "getTime") else 0.0
+                        age = (now - t_ms / 1000.0) if t_ms > 0 else 9999.0
+                        acc = float(lk.getAccuracy()) if lk.hasAccuracy() and float(lk.getAccuracy()) > 0 else 50.0
+                        # Не берём устаревший кэш (он уводил org на километры)
+                        if 0.0 <= age <= self.GPS_CACHE_MAX_AGE and acc <= 50.0:
+                            sc = age + acc
+                            if best is None or sc < best_score:
+                                best, best_score = lk, sc
+                    if best is not None:
+                        self._on_location(best, from_cache=True)
+                except Exception:
+                    pass
+                self._log("ok", "GPS запущен")
+            else:
+                self.toast("GPS недоступен: выдай Dolphy доступ к геолокации")
+        except Exception as e:
+            self._gps_err = type(e).__name__ + ": " + str(e)[:100]
+            self._log("err", "GPS: " + self._gps_err)
+
+    def _stop_gps(self):
+        mgr, lis = self._gps_mgr, self._gps_listener
+        self._gps_on = False
+        self._gps_mgr = self._gps_listener = None
+        if mgr is None or lis is None:
+            return
+        try:
+            mgr.removeUpdates(lis)
+        except Exception:
+            pass
+
+    def _on_location(self, loc, from_cache=False):
+        lat, lon = float(loc.getLatitude()), float(loc.getLongitude())
+        if not (math.isfinite(lat) and math.isfinite(lon)) or (abs(lat) < 1e-6 and abs(lon) < 1e-6):
+            return
+        raw_acc = float(loc.getAccuracy()) if loc.hasAccuracy() else 0.0
+        acc = raw_acc if raw_acc > 0.0 else 30.0
+        now = time.time()
+        fix_t = now
+        try:
+            t_ms = float(loc.getTime())
+            if t_ms > 0:
+                age = now - t_ms / 1000.0
+                if from_cache and (age > self.GPS_CACHE_MAX_AGE or age < -10.0):
+                    return
+                if 0.0 <= age <= 120.0:
+                    fix_t = t_ms / 1000.0
+        except Exception:
+            pass
+        old = self._loc
+        if old is not None and now - old["t"] < 4.0 and acc > old["acc"] * 2.0 and acc > 25.0:
+            return
+        self._loc = {"lat": lat, "lon": lon, "acc": acc, "t": fix_t,
+                     "spd": float(loc.getSpeed()) if loc.hasSpeed() else 0.0}
+        if self._org is None:
+            self._org = (lat, lon)
+        else:
+            dx, dy = ll_to_xy(lat, lon, self._org[0], self._org[1])
+            jump = math.hypot(dx, dy)
+            # Если org был поставлен по неточному стартовому фиксу и мы «прыгнули» > 300 м — перепривязываемся
+            if jump > 300.0 and len(self._track) <= 2 and acc <= 40.0:
+                self._org = (lat, lon)
+                self._track = []
+                with self._lock:
+                    for d in self._devices.values():
+                        d["pts"], d["buf"], d["lp"], d["est_c"] = [], [], None, None
+                self._log("info", "GPS org перепривязан (скачок {:.0f} м)".format(jump))
+        x, y = ll_to_xy(lat, lon, self._org[0], self._org[1])
+        if acc <= 30.0 and (not self._track or math.hypot(x - self._track[-1][0], y - self._track[-1][1]) >= 2.0):
+            self._track.append((x, y))
+            if len(self._track) > 400:
+                del self._track[0]
+        if self._page == "map":
+            self._refresh(False)
+        if now - self._decl_t > 300.0:
+            self._decl_t = now
+            try:
+                from java import jclass, jfloat, jlong
+                gf = jclass("android.hardware.GeomagneticField")(jfloat(lat), jfloat(lon), jfloat(float(loc.getAltitude())),
+                                                                 jlong(int(now * 1000)))
+                self._decl = float(gf.getDeclination())
+            except Exception:
+                pass
+
+    def _me_xy(self, max_age=None, max_acc=None):
+        if max_age is None:
+            max_age = self.GPS_MAX_AGE
+        if max_acc is None:
+            max_acc = self.GPS_MAX_ACC
+        loc = self._loc
+        if not (self._gps_enabled and loc is not None and self._org is not None):
+            return None
+        if time.time() - loc["t"] > max_age or loc["acc"] > max_acc:
+            return None
+        x, y = ll_to_xy(loc["lat"], loc["lon"], self._org[0], self._org[1])
+        return x, y, loc["acc"]
+
+    def _env_n(self):
+        for key, _label, val in ENVS:
+            if key == self._env:
+                return val
+        return 2.6
+
+    def _fresh_weights(self, pts, now, tau=25.0):
+        out = []
+        for p in pts:
+            x, y, r, w = p[0], p[1], p[2], p[3]
+            if len(p) >= 5 and isinstance(p[4], (int, float)):
+                age = max(0.0, now - p[4])
+                w2 = w * math.exp(-age / tau)
+                if w2 < 0.05 * w:
+                    continue
+                out.append((x, y, r, w2))
+            else:
+                out.append((x, y, r, w))
+        return out
+
+    def _disambiguate(self, dev, pts, fresh, res, a0, n, now):
+        if res is None or not res.get("ok") or res.get("width", 99) >= 6.0:
+            return res
+        brg, conf = self._bearing(dev)
+        me = self._me_xy()
+        if brg is None or me is None or conf < 0.25 or len(pts) < 8:
+            return res
+        xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+        mx = sum(xs) / len(xs); my = sum(ys) / len(ys)
+        sxx = sum((v - mx) ** 2 for v in xs); syy = sum((v - my) ** 2 for v in ys)
+        sxy = sum((a - mx) * (b - my) for a, b in zip(xs, ys))
+        theta = 0.5 * math.atan2(2 * sxy, sxx - syy)
+        ux, uy = math.cos(theta), math.sin(theta)
+        dx, dy = res["x"] - mx, res["y"] - my
+        par = dx * ux + dy * uy
+        px, py = mx + par * ux, my + par * uy
+        mir = {"x": 2 * px - res["x"], "y": 2 * py - res["y"]}
+        true_b = (brg + self._decl + self._hoff) % 360.0
+
+        def ang_err(cx, cy):
+            b = math.degrees(math.atan2(cx - me[0], cy - me[1])) % 360.0
+            return abs((b - true_b + 540.0) % 360.0 - 180.0)
+
+        e0 = ang_err(res["x"], res["y"]); e1 = ang_err(mir["x"], mir["y"])
+        if e1 + 15.0 < e0:
+            c0 = _cost(fresh, res["x"], res["y"], res["a"], n)
+            c1 = _cost(fresh, mir["x"], mir["y"], res["a"], n)
+            if c1 <= c0 * 1.35:
+                out = dict(res); out["x"], out["y"] = mir["x"], mir["y"]; out["mirrored"] = True
+                self._log("info", "зеркальная развилка: выбрана отражённая точка (пеленг {:.0f}°)".format(true_b))
+                return out
+        return res
+
+    def _estimate(self, dev, ttl=3.0):
+        with self._lock:
+            pts = list(dev.get("pts") or [])
+            c = dev.get("est_c")
+            tx = dev.get("tx_power")
+        if len(pts) < 5:
+            return None
+        now = time.time()
+        if c and len(pts) - c[0] < 2 and now - c[1] < ttl:
+            return c[2]
+        a0 = max(-80.0, min(-35.0, float(self.REF_RSSI_1M + (tx if tx is not None else 0))))
+        n = self._env_n()
+        fresh = self._fresh_weights(pts, now)
+        try:
+            res = fit_position(fresh, a0, n)
+        except Exception as e:
+            self._log("err", "estimate: " + str(e)[:120])
+            res = None
+        res = self._disambiguate(dev, pts, fresh, res, a0, n, now)
+        if res is not None and res.get("ok") and len(pts) >= 25:
+            recent = [p for p in pts if len(p) >= 5 and isinstance(p[4], (int, float)) and now - p[4] < 30.0]
+            if len(recent) >= 12:
+                try:
+                    r2 = fit_position(self._fresh_weights(recent, now, tau=10.0), a0, n)
+                except Exception:
+                    r2 = None
+                if r2 is not None and r2.get("ok"):
+                    sep = math.hypot(r2["x"] - res["x"], r2["y"] - res["y"])
+                    if sep > res["radius"] + r2["radius"] + 5.0:
+                        keep = [p for p in pts if len(p) >= 5 and isinstance(p[4], (int, float)) and now - p[4] < 15.0]
+                        if len(keep) < 6:
+                            keep = pts[-8:]
+                        with self._lock:
+                            dev["pts"] = list(keep)
+                        self._log("info", "детект движения: цель сместилась на {:.0f} м, история сброшена до {} точек".format(sep, len(keep)))
+                        res = fit_position(self._fresh_weights(keep, now), a0, n) if len(keep) >= 5 else None
+                        pts = keep
+        with self._lock:
+            dev["est_c"] = (len(pts), now, res)
+        return res
+
+    def _est_rel(self, dev):
+        est = self._estimate(dev)
+        me = self._me_xy()
+        if est is None or not est["ok"] or me is None:
+            return None
+        dx, dy = est["x"] - me[0], est["y"] - me[1]
+        dist = math.hypot(dx, dy)
+        true_b = math.degrees(math.atan2(dx, dy)) % 360.0
+        frame_b = (true_b - self._decl - self._hoff) % 360.0
+        return dist, frame_b, est
+
+    def _heading_now(self):
+        if self._compass_enabled and self._heading_valid:
+            return (self._heading - self._hoff) % 360.0
+        return None
+
+    def _distance(self, dev):
+        n = self._env_n()
+        tx = dev.get("tx_power")
+        ref = self.REF_RSSI_1M + (tx if tx is not None else 0)
+        ref = max(-80.0, min(-35.0, float(ref)))
+        e = (ref - float(dev["rssi_smooth"])) / (10.0 * n)
+        return min(99.0, math.pow(10.0, max(-1.0, min(3.5, e))))
+
+    @staticmethod
+    def _dist_text(d):
+        if d < 1:
+            return "{:d} см".format(int(round(d * 100)))
+        if d < 10:
+            return "{:.1f} м".format(d)
+        if d < 60:
+            return "{:d} м".format(int(round(d)))
+        return ">60 м"
+
+    @staticmethod
+    def _median(vals):
+        ss = sorted(vals)
+        mid = len(ss) // 2
+        return ss[mid] if len(ss) % 2 else (ss[mid - 1] + ss[mid]) / 2.0
+
+    @classmethod
+    def _fresh_sectors(cls, dev, now=None):
+        """Возвращает (sect[24], counts[24]) только из свежих замеров (< SECTOR_TTL)."""
+        now = time.time() if now is None else now
+        cut = now - SECTOR_TTL
+        samp = dev.get("samp") or []
+        sect = [None] * SECTORS
+        cnts = [0] * SECTORS
+        for i in range(min(SECTORS, len(samp))):
+            vals = []
+            for item in samp[i]:
+                if isinstance(item, (tuple, list)) and len(item) >= 2:
+                    if item[0] >= cut:
+                        vals.append(float(item[1]))
+                elif isinstance(item, (int, float)):
+                    vals.append(float(item))
+            if vals:
+                sect[i] = cls._median(vals)
+                cnts[i] = len(vals)
+        return sect, cnts
+
+    @classmethod
+    def _bearing_peak_from(cls, sect):
+        vals = [(i, v) for i, v in enumerate(sect) if v is not None]
+        if len(vals) < 4:
+            return None, 0.0
+        hi = max(v for _, v in vals)
+        spread = hi - min(v for _, v in vals)
+        if spread < 4.0:
+            return None, 0.0
+        sx = sy = 0.0
+        for i, v in vals:
+            wgt = math.pow(10.0, (v - hi) / 10.0) ** 2
+            a = math.radians(i * SECTOR_DEG + SECTOR_DEG / 2.0)
+            sx += wgt * math.sin(a)
+            sy += wgt * math.cos(a)
+        ang = math.degrees(math.atan2(sx, sy)) % 360.0
+        conf = min(1.0, spread / 15.0) * min(1.0, len(vals) / 12.0)
+        return ang, conf
+
+    @classmethod
+    def _bearing(cls, dev, now=None):
+        sect, cnts = cls._fresh_sectors(dev, now)
+        pts = []
+        for i, v in enumerate(sect):
+            if v is not None:
+                n = cnts[i]
+                pts.append((math.radians(i * SECTOR_DEG + SECTOR_DEG / 2.0), float(v), float(min(max(n, 1), 8))))
+        if len(pts) < 8:
+            return cls._bearing_peak_from(sect)
+        vs = [p[1] for p in pts]
+        if max(vs) - min(vs) < 4.0:
+            return None, 0.0
+        m = [[0.0] * 4 for _ in range(3)]
+        for t, v, w in pts:
+            row = (1.0, math.cos(t), math.sin(t))
+            for r in range(3):
+                for c in range(3):
+                    m[r][c] += w * row[r] * row[c]
+                m[r][3] += w * row[r] * v
+        for col in range(3):
+            piv = max(range(col, 3), key=lambda r: abs(m[r][col]))
+            if abs(m[piv][col]) < 1e-9:
+                return cls._bearing_peak_from(sect)
+            m[col], m[piv] = m[piv], m[col]
+            for r in range(3):
+                if r != col:
+                    f = m[r][col] / m[col][col]
+                    for c in range(col, 4):
+                        m[r][c] -= f * m[col][c]
+        a, b, c = m[0][3] / m[0][0], m[1][3] / m[1][1], m[2][3] / m[2][2]
+        amp = math.hypot(b, c)
+        if amp < 1.5:
+            return None, 0.0
+        mean = sum(vs) / len(vs)
+        sst = sum((v - mean) ** 2 for v in vs)
+        sse = sum((v - (a + b * math.cos(t) + c * math.sin(t))) ** 2 for t, v, _w in pts)
+        r2 = 0.0 if sst <= 1e-9 else max(0.0, 1.0 - sse / sst)
+        ang = math.degrees(math.atan2(c, b)) % 360.0
+        conf = min(1.0, amp / 6.0) * min(1.0, len(pts) / 16.0) * math.sqrt(r2)
+        return ang, conf
+
+    @staticmethod
+    def _level_color(rssi):
+        if rssi >= -67:
+            return "success"
+        if rssi >= -82:
+            return "warning"
+        return "error"
+
+    @staticmethod
+    def _dir_name(h):
+        return ["С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ"][int(((h + 22.5) % 360.0) // 45.0)]
+
+    @staticmethod
+    def _pseudo_angle(addr):
+        h = 0
+        for ch in str(addr):
+            h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+        return h % 360
+
+    def _snapshot(self):
+        with self._lock:
+            return list(self._devices.values())
+
+    def _wl_set(self):
+        return set(w["addr"] for w in self._whitelist)
+
+    def _bl_set(self):
+        return set(w["addr"] for w in self._blacklist)
+
+    def _visible_devices(self, apply_min_rssi=False, apply_search=False):
+        now = time.time()
+        wl_addrs = self._wl_set()
+        bl_addrs = self._bl_set()
+        q = self._search.lower() if apply_search and self._search else ""
+        devs = []
+        for d in self._snapshot():
+            addr = d["address"]
+            if addr in bl_addrs:
+                continue
+            pinned = (addr == self._target) or (addr in wl_addrs)
+            if apply_min_rssi and not pinned and d["rssi_smooth"] < self._min_rssi:
+                continue
+            if self._hide_stale and not pinned and (now - d["last_seen"]) > self.STALE_AFTER_SEC:
+                continue
+            if q:
+                hay = ((d.get("name") or "") + " " + addr).lower()
+                if q not in hay:
+                    continue
+            devs.append(d)
+        return devs
+
+    def _sorted_devices(self):
+        devs = self._visible_devices(apply_min_rssi=True, apply_search=True)
+        if self._sort == "name":
+            devs.sort(key=lambda d: (d.get("name") or "~").lower())
+        elif self._sort == "recent":
+            devs.sort(key=lambda d: d["last_seen"], reverse=True)
+        elif self._sort == "seen":
+            devs.sort(key=lambda d: d["seen"], reverse=True)
+        else:
+            devs.sort(key=lambda d: d["rssi_smooth"], reverse=True)
+        return devs[: self.MAX_DEVICES]
+
+    def _target_dev(self):
+        if not self._target:
+            return None
+        with self._lock:
+            return self._devices.get(self._target)
+
+    def _start_scan(self):
+        if self._scanning:
+            return
+        try:
+            self._stop_scan_internal()
+            with self._lock:
+                keep = set([self._target] if self._target else []) | self._wl_set()
+                bl = self._bl_set()
+                self._devices = dict((a, d) for a, d in self._devices.items() if a in keep and a not in bl)
+                self._unique = len(self._devices)
+            self._batches = 0
+            if self._ble_cb is None:
+                self._ble_cb = lambda payload: self._on_batch(payload)
+            ok = self.api.bleStartScan(self._scan_id, self._ble_cb, 350, 128)
+            self._scanning = bool(ok)
+            self._log("ok" if ok else "err", "bleStartScan → " + str(ok))
+            if not ok:
+                self.toast("Не удалось запустить скан")
+        except Exception as e:
+            self._scanning = False
+            self._log("err", "start_scan: " + str(e)[:200])
+            self.toast("Ошибка: " + str(e)[:80])
+
+    def _stop_scan_internal(self):
+        try:
+            self.api.bleStopScan(self._scan_id)
+        except Exception:
+            pass
+        self._scanning = False
+
+    def _stop_scan(self):
+        self._stop_scan_internal()
+        self._log("info", "Скан остановлен")
+
+    def _toggle_scan(self):
+        if self._scanning:
+            self._stop_scan()
+        else:
+            self._start_scan()
+
+    def _fresh_cov(self, now=None):
+        now = time.time() if now is None else now
+        cut = now - SECTOR_TTL
+        return [1 if (self._cov[i] >= 2 and self._cov_t[i] >= cut) else 0 for i in range(SECTORS)]
+
+    def _on_batch(self, payload):
+        try:
+            self._batches += 1
+            now = time.time()
+            data = payload
+            if isinstance(data, bytes):
+                data = data.decode("utf-8", errors="replace")
+            if isinstance(data, str):
+                data = json.loads(data)
+            items = []
+            if isinstance(data, list):
+                items = data
+            elif isinstance(data, dict):
+                for key in ("devices", "results", "items", "data"):
+                    if isinstance(data.get(key), list):
+                        items = data[key]
+                        break
+                if not items and ("address" in data or "mac" in data):
+                    items = [data]
+            heading = self._heading_now()
+            sector = int(heading // SECTOR_DEG) % SECTORS if heading is not None else None
+            if self._gyro_id and self._gyro_rate > 1.6:
+                sector = None
+            me = self._me_xy()
+            new = 0
+            bl_addrs = self._bl_set()
+            wl_addrs = self._wl_set()
+            sect_cut = now - SECTOR_TTL
+            pts_cut = now - 180.0
+            with self._lock:
+                # Если прошли > 5 м от точки сбора секторов, старые сектора неактуальны
+                if me is not None and sector is not None:
+                    if self._sect_origin is None:
+                        self._sect_origin = (me[0], me[1])
+                    elif math.hypot(me[0] - self._sect_origin[0], me[1] - self._sect_origin[1]) > 5.0:
+                        self._clear_all_sectors_locked()
+                        self._sect_origin = (me[0], me[1])
+                if sector is not None:
+                    if self._cov_t[sector] < sect_cut:
+                        self._cov[sector] = 0
+                    self._cov[sector] = min(self._cov[sector] + 1, 99)
+                    self._cov_t[sector] = now
+                for dev in items:
+                    if not isinstance(dev, dict):
+                        continue
+                    addr = dev.get("address") or dev.get("mac") or dev.get("deviceAddress") or ""
+                    if not addr or addr in bl_addrs:
+                        continue
+                    try:
+                        rssi = int(dev.get("rssi", -100))
+                    except (ValueError, TypeError):
+                        rssi = -100
+                    if rssi >= -10 or rssi < -110:
+                        continue
+                    name = dev.get("name") or dev.get("localName") or dev.get("deviceName") or ""
+                    name = str(name).strip()[:24] if name else ""
+                    tx = dev.get("txPower") or dev.get("tx_power") or dev.get("txPowerLevel")
+                    try:
+                        tx = int(tx)
+                    except (TypeError, ValueError):
+                        tx = None
+                    if tx is not None and not (-20 <= tx <= 20):
+                        tx = None
+                    cur = self._devices.get(addr)
+                    if cur is None:
+                        cur = {"address": addr, "name": name, "rssi": rssi, "rssi_smooth": float(rssi),
+                               "tx_power": tx, "seen": 0, "first_seen": now, "last_seen": now,
+                               "sect": [None] * SECTORS, "samp": [[] for _ in range(SECTORS)]}
+                        kalman_rssi(cur, rssi, now)
+                        self._devices[addr] = cur
+                        new += 1
+                        self._unique += 1
+                    else:
+                        cur["rssi"] = rssi
+                        cur["rssi_smooth"] = kalman_rssi(cur, rssi, now)
+                        if name and not cur["name"]:
+                            cur["name"] = name
+                        if tx is not None:
+                            cur["tx_power"] = tx
+                    cur["seen"] += 1
+                    cur["last_seen"] = now
+                    if me is not None:
+                        buf = cur.setdefault("buf", [])
+                        buf.append(float(rssi))
+                        lp = cur.get("lp")
+                        moved = lp is None or math.hypot(me[0] - lp[0], me[1] - lp[1]) >= 1.5
+                        if len(buf) >= 3 and (moved or now - cur.get("lt", 0.0) > 5.0):
+                            med = self._median(buf)
+                            w = 1.0 / (1.0 + (me[2] / 5.0) ** 2)
+                            pts = cur.setdefault("pts", [])
+                            # Пространственная ячейка 1.5 м: обновляем ближайшую точку и её время, не плодим дубли
+                            near_idx = None
+                            near_d = 1.5
+                            for idx_p, pt in enumerate(pts):
+                                dd = math.hypot(me[0] - pt[0], me[1] - pt[1])
+                                if dd < near_d:
+                                    near_d = dd
+                                    near_idx = idx_p
+                            if near_idx is not None:
+                                ox, oy, orr, ow = pts[near_idx][0], pts[near_idx][1], pts[near_idx][2], pts[near_idx][3]
+                                pts[near_idx] = (ox, oy, 0.7 * orr + 0.3 * med, max(ow, w), now)
+                            else:
+                                pts.append((me[0], me[1], med, w, now))
+                                if len(pts) > 300:
+                                    del pts[0]
+                            cur["lp"] = (me[0], me[1])
+                            cur["lt"] = now
+                            cur["buf"] = []
+                        elif len(buf) > 40:
+                            del buf[0]
+                    if sector is not None:
+                        sm = cur.setdefault("samp", [[] for _ in range(SECTORS)])[sector]
+                        sm = [it for it in sm if isinstance(it, (tuple, list)) and len(it) >= 2 and it[0] >= sect_cut]
+                        sm.append((now, float(rssi)))
+                        if len(sm) > 10:
+                            del sm[: len(sm) - 10]
+                        cur["samp"][sector] = sm
+                        cur["sect"][sector] = self._median([it[1] for it in sm])
+                cutoff = now - self.PRUNE_AFTER_SEC
+                self._devices = {a: d for a, d in self._devices.items()
+                                 if ((d["last_seen"] > cutoff) or (a == self._target) or (a in wl_addrs))
+                                 and (a not in bl_addrs)}
+                for d in self._devices.values():
+                    p = d.get("pts")
+                    if p:
+                        d["pts"] = [x for x in p if (len(x) < 5) or (x[4] >= pts_cut)]
+            if new:
+                self._log("ok", "+{} новых (пакет {}, всего {})".format(new, self._batches, self._unique))
+            self._refresh(False)
+        except Exception as e:
+            self._log("err", "batch: " + str(e)[:200])
+
+    def _radar_payload(self):
+        now = time.time()
+        heading = self._heading_now()
+        devs = sorted(self._visible_devices(apply_min_rssi=False, apply_search=False),
+                      key=lambda d: d["rssi_smooth"], reverse=True)[: self.MAX_RADAR]
+        tgt = self._target_dev()
+        if tgt is not None and tgt["address"] not in self._bl_set() and all(d["address"] != tgt["address"] for d in devs):
+            devs.append(tgt)
+        near = sorted(devs, key=self._distance)[:5]
+        near_addr = set(d["address"] for d in near)
+        out = []
+        for d in devs:
+            dist = self._distance(d)
+            dist = round(dist, 1) if dist < 4 else round(dist * 2) / 2.0
+            brg, _conf = self._bearing(d, now)
+            is_t = bool(tgt is not None and d["address"] == tgt["address"])
+            if is_t and heading is not None:
+                rel = self._est_rel(d)
+                if rel is not None:
+                    dist = round(rel[0], 1) if rel[0] < 4 else round(rel[0] * 2) / 2.0
+                    brg = rel[1]
+            out.append({
+                "n": (d.get("name") or d["address"])[:18],
+                "r": int(round(d["rssi_smooth"])),
+                "d": dist,
+                "b": None if brg is None else int(round(brg)),
+                "pa": int(self._pseudo_angle(d["address"])),
+                "t": is_t,
+                "st": (now - d["last_seen"]) > self.STALE_AFTER_SEC,
+                "L": is_t or d["address"] in near_addr,
+                "a": d["address"],
+            })
+        sect = None
+        if tgt is not None and heading is not None:
+            fsect, _ = self._fresh_sectors(tgt, now)
+            sect = [None if v is None else int(round(v)) for v in fsect]
+        return {
+            "dev": out,
+            "range": round(self._zoom, 1),
+            "sel": self._pick or "",
+            "cov": self._fresh_cov(now),
+            "compass": heading is not None,
+            "h1": int(round(heading)) if heading is not None else 0,
+            "sect": sect,
+            "scan": bool(self._scanning),
+        }
+
+    def _map_payload(self):
+        tgt = self._target_dev()
+        org = self._org
+        me = self._me_xy(max_age=20.0, max_acc=60.0)
+        data = {"me": None, "hd": None, "s": [], "track": [], "est": None, "dv": [], "rg": [], "note": "",
+                "msg": "Жду GPS… выйди на открытое место" if self._gps_enabled else "GPS выключен в настройках"}
+        if org is None:
+            return data
+        loc = self._loc
+        if me is not None and loc is not None:
+            data["me"] = [round(loc["lat"], 6), round(loc["lon"], 6), round(loc["acc"], 1)]
+        if self._heading_valid:
+            data["hd"] = int(round((self._heading + self._decl) % 360.0))
+        for x, y in self._track[-200:]:
+            la, lo = xy_to_ll(x, y, org[0], org[1])
+            data["track"].append([round(la, 6), round(lo, 6)])
+        if tgt is not None:
+            with self._lock:
+                tpts = list(tgt.get("pts") or [])[-150:]
+            for p in tpts:
+                la, lo = xy_to_ll(p[0], p[1], org[0], org[1])
+                data["s"].append([round(la, 6), round(lo, 6), int(round(p[2]))])
+            est = self._estimate(tgt)
+            if est is not None and est["ok"]:
+                la, lo = xy_to_ll(est["x"], est["y"], org[0], org[1])
+                data["est"] = [round(la, 6), round(lo, 6), round(est["radius"], 1)]
+        raw = self._visible_devices(apply_min_rssi=False, apply_search=False)
+        devs = sorted(raw, key=lambda d: d["rssi_smooth"], reverse=True)[:30]
+        tgt_addr = tgt["address"] if tgt is not None else None
+        if tgt is not None and tgt_addr not in self._bl_set() and all(d["address"] != tgt_addr for d in devs):
+            devs.append(tgt)
+        heavy = sorted([d for d in devs if len(d.get("pts") or []) >= 8], key=lambda d: -len(d["pts"]))[:4]
+        heavy_addr = set(d["address"] for d in heavy)
+        rings = []
+        for d in devs:
+            est = None
+            if d["address"] == tgt_addr or d["address"] in heavy_addr:
+                est = self._estimate(d, 3.0 if d["address"] == tgt_addr else 8.0)
+            name = (d.get("name") or d["address"][-8:])[:12]
+            if est is not None and est["ok"]:
+                la, lo = xy_to_ll(est["x"], est["y"], org[0], org[1])
+                data["dv"].append([round(la, 6), round(lo, 6), round(est["radius"], 1), name, 1 if d["address"] == tgt_addr else 0])
+            elif len(rings) < 4:
+                rings.append([int(round(self._distance(d))), name])
+        rings.sort(key=lambda r: r[0])
+        data["rg"] = rings
+        data["info"] = [self._gps_line()] + ([self._est_text(tgt)[0]] if tgt is not None else [])
+        if not data["dv"]:
+            data["note"] = "Кольца — расстояние по сигналу. Выбери цель и обойди её: появится точка на карте" if rings else "Запусти сканирование на вкладке «Радар»"
+        return data
+
+    def _build_map_html(self):
+        text = self._js_json(self._map_payload())
+        return RADAR_HTML_HEAD + MAP_JS.replace("__DATA__", text) + RADAR_HTML_TAIL
+
+    def _push_map(self):
+        if self._page != "map":
+            return False
+        v = self._tp_view
+        try:
+            ok = v is not None and v.isAttachedToWindow() and v.isShown()
+        except Exception:
+            ok = False
+        if not ok:
+            self._ensure_tap()
+            return False
+        text = self._js_json(self._map_payload())
+        js = "window.__upd && window.__upd(" + text + ")"
+        try:
+            from java import jclass, dynamic_proxy
+            if self._tp_h is None:
+                self._tp_h = jclass("android.os.Handler")(jclass("android.os.Looper").getMainLooper())
+
+            class _R(dynamic_proxy(jclass("java.lang.Runnable"))):
+                def run(me):
+                    try:
+                        v.evaluateJavascript(js, None)
+                    except Exception:
+                        pass
+
+            self._push_ref = _R()
+            self._tp_h.post(self._push_ref)
+            return True
+        except Exception as e:
+            self._log("err", "push map: " + str(e)[:100])
+            return False
+
+    def _open_maps(self):
+        tgt = self._target_dev()
+        est = self._estimate(tgt) if tgt is not None else None
+        if est is None or not est["ok"] or self._org is None:
+            self.toast("Оценки положения пока нет")
+            return
+        la, lo = xy_to_ll(est["x"], est["y"], self._org[0], self._org[1])
+        try:
+            from java import jclass
+            Intent = jclass("android.content.Intent")
+            Uri = jclass("android.net.Uri")
+            it = Intent(Intent.ACTION_VIEW, Uri.parse("geo:{:.6f},{:.6f}?q={:.6f},{:.6f}(BLE)".format(la, lo, la, lo)))
+            it.addFlags(0x10000000)
+            self.api.getActivity().startActivity(it)
+        except Exception as e:
+            self._log("err", "maps: " + str(e)[:120])
+            self.toast("Не удалось открыть карты")
+
+    def _copy_coords(self):
+        tgt = self._target_dev()
+        est = self._estimate(tgt) if tgt is not None else None
+        if est is None or not est["ok"] or self._org is None:
+            self.toast("Оценки положения пока нет")
+            return
+        la, lo = xy_to_ll(est["x"], est["y"], self._org[0], self._org[1])
+        try:
+            ok = self.api.getAndroid().clipboardSet("{:.6f}, {:.6f}".format(la, lo))
+            self.toast("Координаты скопированы" if ok else "Не удалось скопировать")
+        except Exception as e:
+            self._log("err", "copy: " + str(e)[:120])
+
+    def _reset_points(self):
+        with self._lock:
+            for d in self._devices.values():
+                d["pts"], d["buf"], d["lp"], d["est_c"] = [], [], None, None
+        self._track = []
+        self._org = (self._loc["lat"], self._loc["lon"]) if self._loc else None
+        self._map_cache = ""
+        self.toast("Точки замеров сброшены")
+
+    def _set_gps(self, checked):
+        self._gps_enabled = bool(checked)
+        self.set_setting("gps_enabled", self._gps_enabled)
+        if self._gps_enabled:
+            self._start_gps()
+        else:
+            self._stop_gps()
+
+    def _set_gyro(self, checked):
+        self._gyro_enabled = bool(checked)
+        self.set_setting("gyro_enabled", self._gyro_enabled)
+        if self._gyro_enabled:
+            self._start_gyro()
+        else:
+            self._stop_gyro()
+
+    def _gps_line(self):
+        if not self._gps_enabled:
+            return "GPS выключен"
+        loc = self._loc
+        if loc is None:
+            return "GPS: ожидание фикса…" + ((" (" + self._gps_err + ")") if self._gps_err else "")
+        age = max(0.0, time.time() - loc["t"])
+        return "GPS · точность ±{:.0f} м · {} · замеров: {}".format(
+            loc["acc"], "обновлён {:.0f} с назад".format(age) if age > 3 else "онлайн",
+            sum(len(d.get("pts") or []) for d in self._target_list()))
+
+    def _target_list(self):
+        t = self._target_dev()
+        return [t] if t is not None else []
+
+    def _est_text(self, tgt):
+        est = self._estimate(tgt)
+        n = len(tgt.get("pts") or [])
+        if self._me_xy() is None:
+            return "Для оценки по карте нужен GPS (точность лучше {:.0f} м).".format(self.GPS_MAX_ACC), "muted"
+        if est is None:
+            return "Собираю замеры вдоль пути: {}/6. Ходи вокруг цели, не стой на месте.".format(n), "warning"
+        if not est["ok"]:
+            why = "двигайся шире (сейчас {:.0f} м)".format(est["spread"]) if est["spread"] < 5.0 else \
+                "обойди цель по дуге или зигзагом, а не по прямой (ширина пути {:.0f} м, нужно от 4)".format(est.get("width", 0.0))
+            return "Оценка пока неуверенная (±{:.0f} м, замеров {}): {}.".format(est["radius"], n, why), "warning"
+        rel = self._est_rel(tgt)
+        d = rel[0] if rel else 0.0
+        return "По карте: цель в ~{:.0f} м, ±{:.0f} м (замеров {}, невязка {:.1f} дБ)".format(
+            d, est["radius"], n, est["rms"]), "success"
+
+    def _map_page(self, ui):
+        self._ensure_tap()
+        children = []
+        try:
+            children.append(ui.card([ui.webview(html=self._build_map_html(), height=self.WEBVIEW_HEIGHT, fill_max_size=False)],
+                                    padding=2))
+        except Exception as e:
+            self._log("err", "map: " + str(e)[:200])
+            children.append(ui.card([ui.text("Карта недоступна: " + str(e)[:160], "bodyMedium", color="error")]))
+        children.append(ui.text(self._gps_line(), "bodySmall", color="muted"))
+        tgt = self._target_dev()
+        if tgt is None:
+            children.append(ui.card([ui.text("Выбери цель", "titleMedium"),
+                                     ui.text("Открой «Устройства», нажми на устройство, затем ходи вокруг него — "
+                                             "каждый замер RSSI привязывается к точке GPS, и положение уточняется.",
+                                             "bodyMedium", color="muted")], padding=16))
+        else:
+            txt, col = self._est_text(tgt)
+            children.append(ui.card([
+                ui.row([ui.icon("my_location", 22, "warning"), ui.text(tgt.get("name") or tgt["address"], "titleMedium")], spacing=10),
+                ui.text(txt, "bodyMedium", color=col),
+                ui.row([ui.button("Открыть в картах", self._cb(self._open_maps), style="filled"),
+                        ui.button("Копировать", self._cb(self._copy_coords), style="tonal")], spacing=8),
+                ui.button("Сбросить замеры и путь", self._cb(self._reset_points), style="text", fill_max_width=True),
+                ui.text("Белые точки — замеры (ярче = сильнее сигнал) · ромб с кругом — оценка цели и её погрешность · "
+                        "большая точка — ты, конус — куда смотрит телефон. Ходи вокруг цели по дуге, а не по прямой: "
+                        "при ходьбе по прямой положение слева/справа от пути неразличимо.", "bodySmall", color="muted"),
+            ], padding=16))
+        return children
+
+    def _build_radar_html(self):
+        core = self._radar_payload()
+        sig = json.dumps(core, sort_keys=True, ensure_ascii=False)
+        if sig == self._html_sig and self._html_cache:
+            return self._html_cache
+        data = dict(core)
+        data["h0"] = core["h1"]
+        devs = []
+        for v in core["dev"]:
+            item = dict(v)
+            item["d0"] = v["d"]
+            devs.append(item)
+        data["dev"] = devs
+        self._sent = {"h": core["h1"], "d": dict((v["a"], v["d"]) for v in core["dev"])}
+        text = self._js_json(data)
+        js = RADAR_JS.replace("__EPOCH__", str(self._epoch_ms)).replace("__ANIM__", "420")
+        js = js.replace("__DATA__", text)
+        self._html_sig = sig
+        self._html_cache = RADAR_HTML_HEAD + js + RADAR_HTML_TAIL
+        return self._html_cache
+
+    def _stat(self, ui, value, label):
+        return ui.row([ui.text(value, "titleLarge"), ui.text(label, "labelSmall", color="muted")],
+                      spacing=6, fill_max_width=False)
+
+    def _compass_line(self):
+        if not self._compass_enabled:
+            return "Компас выключен · направление не определяется"
+        if self._compass_failed:
+            return "Компас недоступен на этом устройстве"
+        if self._heading_valid:
+            h = (self._heading - self._hoff) % 360.0
+            n = sum(self._fresh_cov())
+            tip = ""
+            if self._scanning and n < 22:
+                tip = " · крутись по часовой медленно: {}%".format(int(round(n * 100.0 / SECTORS)))
+            return "Компас · {:03d}° {}{}{}".format(int(round(h)) % 360, self._dir_name(h),
+                                                    " · «вперёд» задан" if abs(self._hoff) > 0.5 else "", tip)
+        return "Компас · ожидание датчика…"
+
+    def _hero_card(self, ui):
+        devs = self._visible_devices(apply_min_rssi=False, apply_search=False)
+        nearest = "—"
+        if devs:
+            nearest = self._dist_text(min(self._distance(d) for d in devs))
+        status = "Сканирование идёт" if self._scanning else "Скан остановлен"
+        return ui.card([
+            ui.row([
+                ui.icon("radar", 22, "success" if self._scanning else "muted"),
+                ui.text(status, "titleMedium", color="success" if self._scanning else "muted"),
+            ], spacing=10),
+            ui.row([
+                self._stat(ui, str(len(devs)), "устройств"),
+                self._stat(ui, nearest, "ближайшее"),
+                self._stat(ui, str(self._batches), "пакетов"),
+            ], spacing=16),
+            ui.button("Остановить" if self._scanning else "Запустить сканирование",
+                      self._cb(self._toggle_scan),
+                      style="tonal" if self._scanning else "filled", fill_max_width=True),
+        ], padding=16)
+
+    def _target_card(self, ui):
+        tgt = self._target_dev()
+        if not self._target:
+            return None
+        if tgt is None:
+            return ui.card([
+                ui.text("Цель потеряна", "titleMedium", color="warning"),
+                ui.text(str(self._target), "bodySmall", color="muted"),
+                ui.button("Сбросить цель", self._cb(self._clear_target), style="tonal", fill_max_width=True),
+            ], padding=16)
+        now = time.time()
+        dist = self._distance(tgt)
+        fsect, _ = self._fresh_sectors(tgt, now)
+        got = len([v for v in fsect if v is not None])
+        brg, conf = self._bearing(tgt, now)
+        heading = self._heading_now()
+        rel = self._est_rel(tgt) if heading is not None else None
+        if rel is not None:
+            dist, brg = rel[0], rel[1]
+            conf = max(0.0, min(1.0, 1.0 - rel[2]["radius"] / 25.0))
+        if heading is None:
+            hint = "Включи компас, чтобы искать по направлению."
+            hint_color = "muted"
+        elif brg is None:
+            if got >= 12:
+                hint = "Сигнал почти не меняется при повороте — направление определить не удаётся. Подойди ближе или отойди от стен."
+            else:
+                hint = "Медленно повернись на месте с телефоном в руке — собираю пеленг ({}/{} секторов).".format(got, SECTORS)
+            hint_color = "warning"
+        else:
+            delta = (brg - heading + 540.0) % 360.0 - 180.0
+            if abs(delta) < 12:
+                hint, hint_color = "Цель прямо по курсу — иди вперёд.", "success"
+            else:
+                side = "справа" if delta > 0 else "слева"
+                hint = "Цель {} на {}° · направление {:03d}° {}".format(
+                    side, int(round(abs(delta))), int(round(brg)), self._dir_name(brg))
+                hint_color = "primary"
+            hint += "  (точность {}%)".format(int(round(conf * 100)))
+            if conf < 0.4:
+                hint += "\nТочность низкая: покрутись медленнее и дольше (20–30 с), телефон держи у груди."
+        est_txt, est_col = self._est_text(tgt)
+        return ui.card([
+            ui.row([ui.icon("my_location", 22, "warning"),
+                    ui.text(tgt.get("name") or tgt["address"], "titleMedium")], spacing=10),
+            ui.text("~{} · {:.0f} dBm · {}".format(self._dist_text(dist), tgt["rssi_smooth"], tgt["address"]),
+                    "bodyMedium", color=self._level_color(int(round(tgt["rssi_smooth"])))),
+            ui.text(hint, "bodyMedium", color=hint_color),
+            ui.text(est_txt, "bodySmall", color=est_col),
+            ui.linear_progress(min(1.0, got / float(SECTORS))),
+            ui.text("Оборот выполнен на {}%. Если стрелка плывёт, покачай телефон «восьмёркой» — это калибрует компас."
+                    .format(int(round(got * 100.0 / SECTORS))), "bodySmall", color="muted"),
+            ui.button("Сбросить цель", self._cb(self._clear_target), style="tonal", fill_max_width=True),
+        ], padding=16)
+
+    def _settings_card(self, ui):
+        return ui.card([
+            ui.switch(checked=self._compass_enabled, on_change=self._cbv(self._set_compass),
+                      title="Компас", subtitle="Вращает радар и собирает пеленг"),
+            ui.switch(checked=self._gps_enabled, on_change=self._cbv(self._set_gps),
+                      title="GPS и карта", subtitle="Замеры привязываются к твоему пути, цель ищется по карте"),
+            ui.switch(checked=self._gyro_enabled, on_change=self._cbv(self._set_gyro),
+                      title="Гироскоп", subtitle="Отсекает размытые замеры при повороте, ускоряет компас"),
+            ui.button("Считать направление телефона «вперёд»", self._cb(self._set_forward),
+                      style="tonal", fill_max_width=True),
+            ui.button("Сбросить «вперёд» (север по компасу)", self._cb(self._reset_forward),
+                      style="text", fill_max_width=True) if abs(self._hoff) > 0.5 else ui.empty(),
+            ui.button("Начать оборот заново (сбросить сектора)", self._cb(self._reset_cov),
+                      style="text", fill_max_width=True),
+            ui.text("Среда (влияет на дистанцию)", "labelMedium", color="muted"),
+            ui.button_group([(k, l) for k, l, _ in ENVS], self._env, self._cbv(self._set_env)),
+            ui.text("Дальность радара", "labelMedium", color="muted"),
+            ui.slider(self._range, self._cbv(self._set_range), minimum=5, maximum=60,
+                      title="{} м".format(self._range), steps=54),
+            ui.text("○ — направление ещё неизвестно · ● — пеленг определён. "
+                    "Дистанция по RSSI приблизительна: ±50% и хуже рядом со стенами и людьми.",
+                    "bodySmall", color="muted"),
+        ], padding=16)
+
+    def _radar_page(self, ui):
+        self._ensure_tap()
+        children = [self._hero_card(ui)]
+        try:
+            html = self._build_radar_html()
+            children.append(ui.card([ui.webview(html=html, height=self.WEBVIEW_HEIGHT, fill_max_size=False)],
+                                    padding=2))
+        except Exception as e:
+            self._log("err", "html: " + str(e)[:200])
+            children.append(ui.card([ui.text("Радар недоступен: " + str(e)[:160], "bodyMedium", color="error")]))
+        children.append(ui.text(self._compass_line(), "bodySmall", color="muted"))
+        tcard = self._target_card(ui)
+        if tcard is not None:
+            children.append(tcard)
+        children.append(self._settings_card(ui))
+        dlg = self._pick_dialog(ui)
+        if dlg is not None:
+            children.append(dlg)
+        return children
+
+    def _list_page(self, ui):
+        devs = self._sorted_devices()
+        total = len(self._visible_devices(apply_min_rssi=False, apply_search=False))
+        sorts = ui.lazy_row([ui.chip(l, selected=(self._sort == k), on_click=self._cb(self._set_sort, k))
+                             for k, l in SORTS], spacing=8)
+        mins = ui.lazy_row([ui.chip("≥ {}".format(v), selected=(self._min_rssi == v),
+                                    on_click=self._cb(self._set_min_rssi, v)) for v in MIN_RSSIS], spacing=8)
+        children = [ui.card([
+            ui.text("Показано {} из {}".format(len(devs), total), "titleMedium"),
+            ui.text_field(value=self._search, on_change=self._cbv(self._set_search),
+                          label="Поиск по имени или MAC"),
+            ui.text("Сортировка", "labelMedium", color="muted"), sorts,
+            ui.text("Мин. сигнал, dBm", "labelMedium", color="muted"), mins,
+            ui.row([ui.button("CSV", self._cb(self._export_csv), style="filled"),
+                    ui.button("Поделиться", self._cb(self._share_csv), style="tonal"),
+                    ui.button("Очистить", self._cb(self._clear_devices), style="text")], spacing=8),
+        ], padding=16)]
+        if not devs:
+            children.append(ui.card([ui.text("Пока пусто", "titleMedium"),
+                                     ui.text("Запусти скан на вкладке «Радар» или измени фильтры.",
+                                             "bodyMedium", color="muted")], padding=16))
+            return children
+        now = time.time()
+        for d in devs:
+            rssi = int(round(d["rssi_smooth"]))
+            dist = self._dist_text(self._distance(d))
+            brg, _ = self._bearing(d, now)
+            strength = max(0.03, min(1.0, (rssi + 100.0) / 60.0))
+            is_t = (d["address"] == self._target)
+            extra = "" if brg is None else "  ·  {:03d}° {}".format(int(round(brg)), self._dir_name(brg))
+            children.append(ui.card([
+                ui.row([
+                    ui.icon("my_location" if is_t else "bluetooth", 22, "warning" if is_t else self._level_color(rssi)),
+                    ui.column([ui.text(d.get("name") or "Без имени", "titleMedium", max_lines=1),
+                               ui.text(d["address"], "bodySmall", color="muted")], spacing=0),
+                ], spacing=12),
+                ui.text("{} dBm  ·  ~{}{}".format(rssi, dist, extra), "bodyMedium", color=self._level_color(rssi)),
+                ui.linear_progress(strength),
+                ui.text("виден {} раз  ·  {} с назад  ·  нажми, чтобы искать".format(
+                    d["seen"], max(0, int(now - d["last_seen"]))), "labelSmall", color="muted"),
+                ui.row([
+                    ui.icon_button("star" if self._in_whitelist(d["address"]) else "star_border",
+                                   on_click=self._cb(self._toggle_whitelist, d["address"])),
+                    ui.icon_button("block",
+                                   on_click=self._cb(self._toggle_blacklist, d["address"])),
+                ], spacing=4, fill_max_width=False),
+            ], padding=14, on_click=self._cb(self._set_target, d["address"])))
+        return children
+
+    def _in_whitelist(self, addr):
+        return any(w["addr"] == addr for w in self._whitelist)
+
+    def _in_blacklist(self, addr):
+        return any(w["addr"] == addr for w in self._blacklist)
+
+    def _toggle_whitelist(self, addr):
+        name = None
+        with self._lock:
+            d = self._devices.get(addr)
+            if d:
+                name = d.get("name")
+        if self._in_whitelist(addr):
+            self._whitelist = [w for w in self._whitelist if w["addr"] != addr]
+            self.toast("Убран из отслеживаемых")
+        else:
+            if self._in_blacklist(addr):
+                self._blacklist = [w for w in self._blacklist if w["addr"] != addr]
+                self.set_setting("blacklist", self._blacklist)
+            self._whitelist.append({"addr": addr, "name": name or ""})
+            self.toast("Добавлен в отслеживаемые")
+        self.set_setting("whitelist", self._whitelist)
+
+    def _toggle_blacklist(self, addr):
+        name = None
+        with self._lock:
+            d = self._devices.get(addr)
+            if d:
+                name = d.get("name")
+        if self._in_blacklist(addr):
+            self._blacklist = [w for w in self._blacklist if w["addr"] != addr]
+            self.toast("Убран из игнора")
+        else:
+            if self._in_whitelist(addr):
+                self._whitelist = [w for w in self._whitelist if w["addr"] != addr]
+                self.set_setting("whitelist", self._whitelist)
+            self._blacklist.append({"addr": addr, "name": name or ""})
+            with self._lock:
+                self._devices.pop(addr, None)
+            if self._target == addr:
+                self._target = None
+            self.toast("Добавлен в игнор")
+        self.set_setting("blacklist", self._blacklist)
+
+    def _set_hide_stale(self, checked):
+        self._hide_stale = bool(checked)
+        self.set_setting("hide_stale", self._hide_stale)
+
+    def _set_mask_debug(self, checked):
+        self._mask_debug_coords = bool(checked)
+        self.set_setting("mask_debug_coords", self._mask_debug_coords)
+
+    def _lists_page(self, ui):
+        wl = list(self._whitelist)
+        bl = list(self._blacklist)
+        children = [ui.card([
+            ui.text("Отслеживаемые и игнорируемые", "titleMedium"),
+            ui.switch(checked=self._hide_stale, on_change=self._cbv(self._set_hide_stale),
+                      title="Скрывать пропавшие из сети",
+                      subtitle="Не видные дольше {} с исчезают с радара, списка и карты. Цель и белый список остаются.".format(self.STALE_AFTER_SEC)),
+        ], padding=16)]
+        children.append(ui.card([
+            ui.text("Белый список ({})".format(len(wl)), "labelMedium", color="muted"),
+            ui.text("Переживают перезапуск скана и всегда видны. Нажми на запись, чтобы убрать.", "bodySmall", color="muted"),
+        ] + [ui.settings_row(title=(w.get("name") or "—"), subtitle=w["addr"], icon="bookmark",
+                             on_click=self._cb(self._toggle_whitelist, w["addr"])) for w in wl]
+            + ([ui.text("Пусто. Добавь кнопкой ☆ на карточке устройства.", "bodySmall", color="muted")] if not wl else []), padding=16))
+        children.append(ui.card([
+            ui.text("Чёрный список ({})".format(len(bl)), "labelMedium", color="muted"),
+            ui.text("Полностью игнорируются сканером и UI. Нажми на запись, чтобы убрать.", "bodySmall", color="muted"),
+        ] + [ui.settings_row(title=(b.get("name") or "—"), subtitle=b["addr"], icon="block",
+                             on_click=self._cb(self._toggle_blacklist, b["addr"])) for b in bl]
+            + ([ui.text("Пусто. Добавь кнопкой ✕ на карточке устройства.", "bodySmall", color="muted")] if not bl else []), padding=16))
+        return children
+
+    def _shizuku_status(self):
+        try:
+            dv = self.api.getDevice()
+            av = bool(dv.shizukuAvailable())
+            pm = bool(dv.shizukuHasPermission())
+            return av, pm, ""
+        except Exception as e:
+            return False, False, str(e)[:160]
+
+    def _shizuku_run(self, cmd):
+        try:
+            res = self.shizuku(cmd)
+        except Exception as e:
+            return {"ok": False, "code": -1, "err": str(e)[:200], "out": ""}
+        if isinstance(res, dict):
+            return res
+        return {"ok": True, "code": 0, "out": str(res), "err": ""}
+
+    def _pkg_name(self):
+        try:
+            return str(self.api.getContext().getPackageName())
+        except Exception:
+            return ""
+
+    def _shizuku_optimize(self):
+        av, pm, err = self._shizuku_status()
+        if not av:
+            self.toast("Shizuku не запущен")
+            self._log("warn", "Shizuku недоступен" + (": " + err if err else ""))
+            return
+        if not pm:
+            self.toast("Выдай Dolphy доступ в приложении Shizuku")
+            self._log("warn", "Shizuku запущен, но нет разрешения для Dolphy")
+            return
+        pkg = self._pkg_name()
+        if not pkg:
+            self.toast("Не удалось определить пакет Dolphy")
+            return
+
+        def worker():
+            cmds = [
+                ("doze", "dumpsys deviceidle whitelist +" + pkg),
+                ("bg", "cmd appops set " + pkg + " RUN_IN_BACKGROUND allow"),
+                ("loc", "pm grant " + pkg + " android.permission.ACCESS_FINE_LOCATION"),
+                ("bgloc", "pm grant " + pkg + " android.permission.ACCESS_BACKGROUND_LOCATION"),
+                ("btscan", "pm grant " + pkg + " android.permission.BLUETOOTH_SCAN"),
+                ("btconn", "pm grant " + pkg + " android.permission.BLUETOOTH_CONNECT"),
+            ]
+            ok_n = 0
+            for tag, cmd in cmds:
+                r = self._shizuku_run(cmd)
+                if r.get("ok"):
+                    ok_n += 1
+                else:
+                    self._log("warn", "Shizuku {}: {}".format(tag, (r.get("err") or r.get("out") or "fail")[:100]))
+            self._log("ok", "Shizuku оптимизация: {}/{} команд".format(ok_n, len(cmds)))
+            try:
+                self.toast("Shizuku: применено {}/{}".format(ok_n, len(cmds)))
+            except Exception:
+                pass
+            self._refresh(True)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.toast("Применяю настройки через Shizuku…")
+
+    def _shizuku_restart_bt(self):
+        av, pm, _ = self._shizuku_status()
+        if not (av and pm):
+            self.toast("Нужен запущенный Shizuku с правами для Dolphy")
+            return
+        was_scanning = self._scanning
+        if was_scanning:
+            self._stop_scan_internal()
+
+        def worker():
+            r1 = self._shizuku_run("cmd bluetooth_manager disable")
+            time.sleep(1.5)
+            r2 = self._shizuku_run("cmd bluetooth_manager enable")
+            ok = bool(r1.get("ok") and r2.get("ok"))
+            self._log("ok" if ok else "warn", "Рестарт BT (Shizuku): disable={} enable={}".format(r1.get("ok"), r2.get("ok")))
+            try:
+                self.toast("Bluetooth перезапущен" if ok else "Не удалось перезапустить BT")
+            except Exception:
+                pass
+            self._refresh(True)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.toast("Перезапускаю Bluetooth…")
+
+    def _device_props_java(self):
+        try:
+            from java import jclass
+            B = jclass("android.os.Build")
+            V = jclass("android.os.Build$VERSION")
+            return "Android {} (SDK {}) · {} {}".format(
+                str(V.RELEASE), int(V.SDK_INT), str(B.MANUFACTURER), str(B.MODEL))
+        except Exception as e:
+            return "Build unavailable: " + str(e)[:120]
+
+    def _collect_system(self):
+        out = {}
+        av, pm, err = self._shizuku_status()
+        out["shizuku"] = {"ok": av and pm, "code": None,
+                          "out": "available={} permission={}".format(av, pm), "err": err}
+        out["device_java"] = {"ok": True, "code": 0, "out": self._device_props_java(), "err": ""}
+        if not (av and pm):
+            reason = "Shizuku not running" if not av else "Shizuku permission denied for Dolphy"
+            for k in ("logcat_errors", "logcat_dolphy", "bt_manager", "state"):
+                out[k] = {"ok": False, "code": -1, "out": "", "err": reason}
+            return out
+        cmds = {
+            "logcat_errors": "logcat -d -v time -t 400 *:W",
+            "logcat_dolphy": "logcat -d -v time -t 300 | grep -i -E 'dolphy|chaquopy|python|bluetooth|ble' | tail -n 150",
+            "bt_manager": "dumpsys bluetooth_manager | head -n 120",
+            "state": "settings get secure location_mode; settings get global bluetooth_on",
+        }
+        for k, c in cmds.items():
+            r = self._shizuku_run(c)
+            out[k] = {"ok": bool(r.get("ok")), "code": r.get("code"),
+                      "out": (r.get("out") or "")[-6000:], "err": (r.get("err") or "")[:300]}
+        return out
+
+    def _mask_coords(self, loc, org):
+        if not self._mask_debug_coords:
+            return loc, org
+        m_org = (0.0, 0.0) if org is not None else None
+        if loc is None:
+            return None, m_org
+        m_loc = dict(loc)
+        if org is not None:
+            m_loc["lat"] = round(loc["lat"] - org[0], 6)
+            m_loc["lon"] = round(loc["lon"] - org[1], 6)
+        else:
+            m_loc["lat"] = 0.0
+            m_loc["lon"] = 0.0
+        m_loc["masked"] = True
+        return m_loc, m_org
+
+    def _debug_snapshot(self):
+        now = time.time()
+        devs = []
+        for d in self._snapshot():
+            est = self._estimate(d, ttl=0.0)
+            brg, conf = self._bearing(d, now)
+            fsect, _ = self._fresh_sectors(d, now)
+            devs.append({
+                "addr": d["address"], "name": d.get("name"), "rssi": d["rssi"],
+                "smooth": round(d["rssi_smooth"], 1), "seen": d["seen"],
+                "age": round(now - d["last_seen"], 1), "pts": len(d.get("pts") or []),
+                "sect_filled": len([v for v in fsect if v is not None]),
+                "bearing": None if brg is None else round(brg, 1), "conf": round(conf, 2),
+                "tx": d.get("tx_power"),
+                "est": None if est is None else {k: (round(v, 2) if isinstance(v, float) else v) for k, v in est.items()},
+            })
+        m_loc, m_org = self._mask_coords(self._loc, self._org)
+        return {"ts": now, "version": __version__,
+                "scanning": self._scanning, "batches": self._batches,
+                "webview_attached": self._tp_view is not None,
+                "heading": round(self._heading, 1), "heading_valid": self._heading_valid,
+                "hoff": round(self._hoff, 1), "decl": round(self._decl, 2),
+                "gyro_rate": round(self._gyro_rate, 2),
+                "compass": self._compass_enabled, "gps": self._gps_enabled, "gyro": self._gyro_enabled,
+                "gps_err": self._gps_err, "last_err": self._last_err,
+                "coords_masked": self._mask_debug_coords,
+                "loc": m_loc, "org": m_org, "track_len": len(self._track),
+                "env": self._env, "range": self._range, "hide_stale": self._hide_stale,
+                "whitelist": self._whitelist, "blacklist": self._blacklist,
+                "cov": self._fresh_cov(now), "target": self._target, "devices": devs}
+
+    def _debug_txt(self, p):
+        pl = p["plugin"]
+        lines = ["BLE Radar debug {}".format(time.strftime("%Y-%m-%d %H:%M:%S")),
+                 "version {} scanning={} batches={} wv={}".format(
+                     pl["version"], pl["scanning"], pl["batches"], pl["webview_attached"]),
+                 "heading {} valid={} hoff={} decl={} gyro_rate={}".format(
+                     pl["heading"], pl["heading_valid"], pl["hoff"], pl["decl"], pl["gyro_rate"]),
+                 "gps={} masked={} loc={} org={} track={} gps_err={}".format(
+                     pl["gps"], pl["coords_masked"], pl["loc"], pl["org"], pl["track_len"], pl["gps_err"]),
+                 "env={} range={} target={} last_err={}".format(
+                     pl["env"], pl["range"], pl["target"], pl["last_err"]), ""]
+        for d in pl["devices"]:
+            lines.append("{} {} rssi={} smooth={} pts={} sect={} brg={} conf={} est={}".format(
+                d["addr"], d["name"], d["rssi"], d["smooth"], d["pts"], d["sect_filled"],
+                d["bearing"], d["conf"], d["est"]))
+        lines.append("")
+        for k, v in p["system"].items():
+            lines.append("=== {} ok={} code={} ===".format(k, v["ok"], v["code"]))
+            lines.append(v["out"] or v["err"]); lines.append("")
+        lines.append("=== plugin logs ===")
+        for e in p["logs"]:
+            lines.append("[{}] {}: {}".format(e["t"], e["level"], e["msg"]))
+        return "\n".join(lines)
+
+    def _debug_dump(self):
+        if self._dump_busy:
+            self.toast("Дамп уже собирается…")
+            return
+        self._dump_busy = True
+
+        def worker():
+            try:
+                snap = self._debug_snapshot()
+                sysinfo = self._collect_system()
+                with self._log_lock:
+                    logs = [{"level": l, "t": t, "msg": m} for l, t, m in self._logs]
+                payload = {"plugin": snap, "system": sysinfo, "logs": logs}
+                self._last_debug = payload
+                p1 = self._write_file("ble_radar_debug.json", json.dumps(payload, ensure_ascii=False, indent=1))
+                p2 = self._write_file("ble_radar_debug.txt", self._debug_txt(payload))
+                self._log("ok", "Дебаг-дамп: {} / {}".format(p1 or "err", p2 or "err"))
+                try:
+                    self.toast("Дамп готов: " + (p1 or p2 or "ошибка записи"))
+                except Exception:
+                    pass
+            except Exception as e:
+                self._log("err", "debug_dump: " + str(e)[:180])
+            finally:
+                self._dump_busy = False
+                self._refresh(True)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.toast("Собираю дебаг-дамп…")
+
+    def _share_debug(self):
+        payload = getattr(self, "_last_debug", None)
+        if payload is None:
+            self.toast("Сначала сделай дебаг-дамп")
+            return
+        try:
+            ok = self.api.getAndroid().shareText(self._debug_txt(payload), "BLE Radar debug")
+            if not ok:
+                self.toast("Не удалось открыть «Поделиться»")
+        except Exception as e:
+            self._log("err", "share debug: " + str(e)[:120])
+
+    def _logs_page(self, ui):
+        with self._log_lock:
+            total = len(self._logs)
+            items = list(self._logs[-self.LOG_UI_LINES:])
+        av, pm, _ = self._shizuku_status()
+        sh_txt = "Shizuku: активен" if (av and pm) else ("Shizuku: нужен доступ в приложении" if av else "Shizuku: не запущен")
+        sh_col = "success" if (av and pm) else "muted"
+        children = [ui.card([
+            ui.text("Записей: {}".format(total), "titleMedium"),
+            ui.text(sh_txt, "bodySmall", color=sh_col),
+            ui.switch(checked=self._mask_debug_coords, on_change=self._cbv(self._set_mask_debug),
+                      title="Скрывать координаты в дампе",
+                      subtitle="Сохраняет относительные метры для отладки, не палит адрес"),
+            ui.row([ui.button("Экспорт", self._cb(self._export_logs), style="filled"),
+                    ui.button("Копировать", self._cb(self._copy_logs), style="tonal"),
+                    ui.button("Очистить", self._cb(self._clear_logs), style="text")], spacing=8),
+            ui.row([ui.button("Дебаг-дамп", self._cb(self._debug_dump), style="tonal"),
+                    ui.button("Поделиться дампом", self._cb(self._share_debug), style="text")], spacing=8),
+            ui.row([ui.button("Shizuku: фон и права", self._cb(self._shizuku_optimize), style="tonal"),
+                    ui.button("Рестарт BT", self._cb(self._shizuku_restart_bt), style="text")], spacing=8),
+        ], padding=16)]
+        if not items:
+            children.append(ui.card([ui.text("Логи пусты", "bodyMedium", color="muted")], padding=16))
+            return children
+        colors = {"err": "error", "warn": "warning", "ok": "success", "info": "secondary"}
+        marks = {"err": "✖", "warn": "⚠", "ok": "✔", "info": "•"}
+        lines = [ui.text("{} {}  {}".format(marks.get(l, "•"), t, m), "labelSmall", color=colors.get(l, "secondary"))
+                 for l, t, m in reversed(items)]
+        children.append(ui.card(lines, padding=14))
+        return children
+
+    def screen_main(self, ui, api, state):
+        try:
+            self.api = api
+            if not self._ready:
+                return ui.scaffold(title="BLE Radar Locator", content=ui.column([
+                    ui.text("Плагин не готов", "titleMedium", color="warning")], padding=16))
+            if self._compass_enabled and self._compass_id is None and not self._compass_failed:
+                self._start_compass()
+            if self._gps_enabled and not self._gps_on:
+                self._start_gps()
+            if self._gyro_enabled and self._gyro_id is None:
+                self._start_gyro()
+            tabs = ui.tabs(["Радар", "Бета", "Устройства", "Логи", "Списки"], selected=PAGES.index(self._page),
+                           on_select=self._cbv(self._set_page))
+            if self._page == "radar":
+                body = self._radar_page(ui)
+            elif self._page == "map":
+                body = self._map_page(ui)
+            elif self._page == "list":
+                body = self._list_page(ui)
+            elif self._page == "lists":
+                body = self._lists_page(ui)
+            else:
+                body = self._logs_page(ui)
+            return ui.scaffold(title="BLE Radar Locator",
+                               content=ui.lazy_column([tabs] + body, padding=12, spacing=10, fill_max_size=True))
+        except Exception as exc:
+            self._log("err", "UI: " + str(exc)[:240])
+            return ui.scaffold(title="BLE Radar Locator", content=ui.column([
+                ui.text("Ошибка интерфейса", "titleLarge", color="error"),
+                ui.text(str(exc)[:300], "bodySmall", color="muted"),
+                ui.button("На радар", self._cb(self._set_page, 0), style="tonal"),
+            ], padding=16, spacing=10))

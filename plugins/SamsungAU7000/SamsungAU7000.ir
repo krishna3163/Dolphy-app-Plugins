@@ -1,0 +1,258 @@
+Filetype: IR signals file
+Version: 1
+#
+name: Power
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x40
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Source
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x80
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Mute
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0xF0
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Vol+
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0xE0
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Vol-
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0xD0
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Channel_Up
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x48
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Down
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x08
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Menu
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x58
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Up
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x06
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Down
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x86
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Left
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0xA6
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Right
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x46
+frequency: 38000
+duty_cycle: 0.330
+#
+name: OK
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x16
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Return
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x1A
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Exit
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0xB4
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Home
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x9E
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Info
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0xF8
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Play
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0xE2
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Pause
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x52
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Stop
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x62
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Rewind
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0xA2
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Fast_Forward
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x12
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Digit_0
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x88
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Digit_1
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x20
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Digit_2
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0xA0
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Digit_3
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x60
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Digit_4
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x10
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Digit_5
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x90
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Digit_6
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x50
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Digit_7
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x30
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Digit_8
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0xB0
+frequency: 38000
+duty_cycle: 0.330
+#
+name: Digit_9
+type: parsed
+protocol: Samsung32
+address: 0xE0E0
+command: 0x70
+frequency: 38000
+duty_cycle: 0.330

@@ -1,35 +1,15 @@
-# Dolphy Snake
+# dolphy_snake.dolphyplugin
 
-> Community plugin documentation generated from canonical catalog metadata. A catalog entry is not a security certification.
-
-## Catalog metadata
-
-| Field | Value |
-|---|---|
-| Catalog ID | 42 |
-| Version | 1.0.2 |
-| Author | @CMEPTOHOCTNbIY |
-| Updated | 2026-11-26 08:04:01 |
-| Package | [dolphy_snake.dolphyplugin](dolphy_snake.dolphyplugin) |
-| Catalog | [index.json](../../index.json) |
+- **Category:** Dolphy
+- **File:** `dolphy_snake.dolphyplugin`
+- **Type:** `.dolphyplugin`
+- **Size:** 11.5 KB
 
 ## Description
 
-the classic snake in Dolphy
+Dolphy resource file (`.dolphyplugin`).
 
-## Download
+## Usage
 
-- [Download original package](https://raw.githubusercontent.com/krishna3163/Dolphy-app-Plugins/main/plugins/dolphy_snake/dolphy_snake.dolphyplugin)
-- [Original community post](https://t.me/c/3966541757/48791)
-
-## Installation and compatibility
-
-Import this .dolphyplugin package through a Dolphy-compatible plugin manager. Before enabling it, inspect the package and review its commands, requested capabilities and device requirements. Confirm compatibility with your Android version, Dolphy version, Shizuku state and hardware.
-
-The current catalog does not publish a verified minimum Android version, permission manifest, checksum, signature or compatibility matrix for this entry. Do not assume those details.
-
-## Security and attribution
-
-This is a third-party community package. The author attribution above is preserved from the catalog. Inspect the package before installation. Use network, Bluetooth, NFC, GPS, IR and device-control functionality only on equipment and systems you own or are authorized to test.
-
-For attribution corrections or removal requests, open an issue or pull request in the repository.
+1. Download `dolphy_snake.dolphyplugin` from this folder.
+2. Import or load it in **Dolphy** as needed.

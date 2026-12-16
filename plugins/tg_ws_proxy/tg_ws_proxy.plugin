@@ -1,0 +1,753 @@
+import asyncio
+import base64
+import hashlib
+import os
+import random
+import ssl
+import struct
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlencode
+
+from android.graphics import Typeface
+from android.graphics.drawable import GradientDrawable
+from android.view import Gravity
+from android.widget import LinearLayout, TextView
+from base_plugin import AppEvent, BasePlugin
+from client_utils import get_last_fragment
+from javax.crypto import Cipher as JavaCipher
+from javax.crypto.spec import IvParameterSpec, SecretKeySpec
+from org.telegram.messenger import AndroidUtilities, ApplicationLoader, MessagesController, NotificationCenter, SharedConfig
+from org.telegram.messenger.browser import Browser
+from org.telegram.tgnet import ConnectionsManager
+from org.telegram.ui.ActionBar import Theme
+from org.telegram.ui.Components import LayoutHelper
+from ui.settings import Custom, Divider, Header, Input, Switch, Text
+
+__id__ = "tg_ws_proxy"
+__name__ = "TG WS Proxy"
+__description__ = "Локальный MTProto → WebSocket прокси с автоматическим подключением exteraGram. Порт Flowseal tgws proxy в плагин для extera/ayu."
+__author__ = "@Flux_Plugins"
+__version__ = "1.0"
+__icon__ = "AnimatedEmojies/501"
+__min_version__ = "12.5.1"
+
+ZERO_64 = b"\x00" * 64
+HANDSHAKE_LEN = 64
+SKIP_LEN = 8
+PREKEY_LEN = 32
+IV_LEN = 16
+PROTO_TAG_POS = 56
+DC_IDX_POS = 60
+PROTO_TAG_ABRIDGED = b"\xef\xef\xef\xef"
+PROTO_TAG_INTERMEDIATE = b"\xee\xee\xee\xee"
+PROTO_TAG_SECURE = b"\xdd\xdd\xdd\xdd"
+PROTO_ABRIDGED_INT = 0xEFEFEFEF
+PROTO_INTERMEDIATE_INT = 0xEEEEEEEE
+PROTO_PADDED_INTERMEDIATE_INT = 0xDDDDDDDD
+RESERVED_FIRST_BYTES = {0xEF}
+RESERVED_STARTS = {
+    b"HEAD",
+    b"POST",
+    b"GET ",
+    PROTO_TAG_INTERMEDIATE,
+    PROTO_TAG_SECURE,
+    b"\x16\x03\x01\x02",
+}
+RESERVED_CONTINUE = b"\x00\x00\x00\x00"
+DC_DEFAULT_IPS = {
+    1: "149.154.175.50",
+    2: "149.154.167.51",
+    3: "149.154.175.100",
+    4: "149.154.167.91",
+    5: "149.154.171.5",
+    203: "91.105.192.100",
+}
+CF_DEFAULT_DOMAINS = [
+    "pclead.co.uk",
+    "offshor.co.uk",
+    "cakeisalie.co.uk",
+    "noskomnadzor.co.uk",
+    "lovetrue.co.uk",
+    "sorokdva.co.uk",
+    "pyatdesyatdva.co.uk",
+    "kartoshka.co.uk",
+    "sorokodin.co.uk",
+    "pyatdesyatodin.co.uk",
+    "notelega.co.uk",
+    "ebally.co.uk",
+    "nebally.co.uk",
+    "havegreatday.co.uk",
+    "pomogite.co.uk",
+    "fixtelega.co.uk",
+    "sadnews.co.uk",
+    "onedaychamp.co.uk",
+    "stopblocking.co.uk",
+    "nothingthere.co.uk",
+]
+ACTIVE_PLUGIN = None
+
+
+def split_values(value: Any) -> List[str]:
+    if not isinstance(value, str):
+        return []
+    result = []
+    seen = set()
+    for item in value.replace(",", " ").replace(";", " ").split():
+        key = item.strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            result.append(key)
+    return result
+
+
+def parse_dc_map(value: str) -> Dict[int, str]:
+    result = {}
+    for item in split_values(value):
+        if ":" not in item:
+            continue
+        dc_value, ip_value = item.split(":", 1)
+        try:
+            result[int(dc_value)] = ip_value
+        except ValueError:
+            pass
+    return result
+
+
+def clamp_int(value: Any, fallback: int, minimum: int, maximum: int) -> int:
+    try:
+        return max(minimum, min(maximum, int(str(value).strip())))
+    except Exception:
+        return fallback
+
+
+def ws_domains(dc: int, is_media: bool) -> List[str]:
+    normalized = 2 if dc == 203 else dc
+    normal = f"kws{normalized}.web.telegram.org"
+    alternate = f"kws{normalized}-1.web.telegram.org"
+    return [alternate, normal] if is_media else [normal, alternate]
+
+
+class AesCtr:
+    def __init__(self, key: bytes, iv: bytes):
+        self.cipher = JavaCipher.getInstance("AES/CTR/NoPadding")
+        self.cipher.init(JavaCipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+
+    def update(self, data: bytes) -> bytes:
+        if not data:
+            return b""
+        return bytes(self.cipher.update(data))
+
+
+class CryptoContext:
+    def __init__(self, client_decrypt, client_encrypt, telegram_encrypt, telegram_decrypt):
+        self.client_decrypt = client_decrypt
+        self.client_encrypt = client_encrypt
+        self.telegram_encrypt = telegram_encrypt
+        self.telegram_decrypt = telegram_decrypt
+
+
+class MessageSplitter:
+    def __init__(self, relay_init: bytes, protocol: int):
+        self.decryptor = AesCtr(relay_init[8:40], relay_init[40:56])
+        self.decryptor.update(ZERO_64)
+        self.protocol = protocol
+        self.cipher_buffer = bytearray()
+        self.plain_buffer = bytearray()
+        self.disabled = False
+
+    def split(self, chunk: bytes) -> List[bytes]:
+        if not chunk:
+            return []
+        if self.disabled:
+            return [chunk]
+        self.cipher_buffer.extend(chunk)
+        self.plain_buffer.extend(self.decryptor.update(chunk))
+        parts = []
+        offset = 0
+        total = len(self.cipher_buffer)
+        while offset < total:
+            packet_length = self.next_length(offset, total - offset)
+            if packet_length is None:
+                break
+            if packet_length <= 0:
+                parts.append(bytes(self.cipher_buffer[offset:]))
+                offset = total
+                self.disabled = True
+                break
+            parts.append(bytes(self.cipher_buffer[offset:offset + packet_length]))
+            offset += packet_length
+        if offset:
+            del self.cipher_buffer[:offset]
+            del self.plain_buffer[:offset]
+        return parts
+
+    def flush(self) -> List[bytes]:
+        if not self.cipher_buffer:
+            return []
+        tail = bytes(self.cipher_buffer)
+        self.cipher_buffer.clear()
+        self.plain_buffer.clear()
+        return [tail]
+
+    def next_length(self, offset: int, available: int) -> Optional[int]:
+        if self.protocol == PROTO_ABRIDGED_INT:
+            first = self.plain_buffer[offset]
+            if first in (0x7F, 0xFF):
+                if available < 4:
+                    return None
+                payload = int.from_bytes(self.plain_buffer[offset + 1:offset + 4], "little") * 4
+                header = 4
+            else:
+                payload = (first & 0x7F) * 4
+                header = 1
+            return header + payload if payload > 0 and available >= header + payload else (0 if payload <= 0 else None)
+        if self.protocol in (PROTO_INTERMEDIATE_INT, PROTO_PADDED_INTERMEDIATE_INT):
+            if available < 4:
+                return None
+            payload = struct.unpack_from("<I", self.plain_buffer, offset)[0] & 0x7FFFFFFF
+            return 4 + payload if payload > 0 and available >= 4 + payload else (0 if payload <= 0 else None)
+        return 0
+
+
+class RawWebSocket:
+    def __init__(self, reader, writer):
+        self.reader = reader
+        self.writer = writer
+        self.closed = False
+
+    @classmethod
+    async def connect(cls, host: str, domain: str, timeout: float = 8.0, path: str = "/apiws", sni: Optional[str] = None):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, 443, ssl=context, server_hostname=sni or domain),
+            timeout=timeout,
+        )
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        request = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {domain}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            "Sec-WebSocket-Protocol: binary\r\n\r\n"
+        )
+        writer.write(request.encode("ascii"))
+        await writer.drain()
+        first = await asyncio.wait_for(reader.readline(), timeout=timeout)
+        status = first.decode("ascii", errors="replace").strip()
+        while True:
+            line = await asyncio.wait_for(reader.readline(), timeout=timeout)
+            if line in (b"\r\n", b"\n", b""):
+                break
+        if " 101 " not in f" {status} ":
+            writer.close()
+            raise ConnectionError(status)
+        return cls(reader, writer)
+
+    @staticmethod
+    def frame(opcode: int, data: bytes) -> bytes:
+        mask = os.urandom(4)
+        masked = bytes(value ^ mask[index & 3] for index, value in enumerate(data))
+        first = 0x80 | opcode
+        length = len(data)
+        if length < 126:
+            header = struct.pack(">BB", first, 0x80 | length)
+        elif length < 65536:
+            header = struct.pack(">BBH", first, 0x80 | 126, length)
+        else:
+            header = struct.pack(">BBQ", first, 0x80 | 127, length)
+        return header + mask + masked
+
+    async def send(self, data: bytes):
+        self.writer.write(self.frame(2, data))
+        await self.writer.drain()
+
+    async def receive(self) -> Optional[bytes]:
+        while not self.closed:
+            header = await self.reader.readexactly(2)
+            opcode = header[0] & 15
+            length = header[1] & 127
+            if length == 126:
+                length = struct.unpack(">H", await self.reader.readexactly(2))[0]
+            elif length == 127:
+                length = struct.unpack(">Q", await self.reader.readexactly(8))[0]
+            mask = await self.reader.readexactly(4) if header[1] & 128 else None
+            payload = await self.reader.readexactly(length)
+            if mask:
+                payload = bytes(value ^ mask[index & 3] for index, value in enumerate(payload))
+            if opcode == 8:
+                self.closed = True
+                return None
+            if opcode == 9:
+                self.writer.write(self.frame(10, payload))
+                await self.writer.drain()
+                continue
+            if opcode in (1, 2):
+                return payload
+        return None
+
+    async def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.writer.write(self.frame(8, b""))
+            await self.writer.drain()
+        except Exception:
+            pass
+        self.writer.close()
+
+
+class ProxyRuntime:
+    def __init__(self, plugin):
+        self.plugin = plugin
+        self.loop = None
+        self.server = None
+        self.thread = None
+        self.ready = threading.Event()
+        self.error = None
+        self.lock = threading.RLock()
+        self.state = "Остановлен"
+        self.connections = 0
+        self.bytes_up = 0
+        self.bytes_down = 0
+
+    def config(self) -> Dict[str, Any]:
+        secret = str(self.plugin.get_setting("secret", "")).strip().lower()
+        if len(secret) != 32:
+            secret = os.urandom(16).hex()
+            self.plugin.set_setting("secret", secret)
+        return {
+            "host": str(self.plugin.get_setting("host", "127.0.0.1")).strip() or "127.0.0.1",
+            "port": clamp_int(self.plugin.get_setting("port", "1443"), 1443, 1024, 65535),
+            "secret": bytes.fromhex(secret),
+            "secret_hex": secret,
+            "dc_map": parse_dc_map(str(self.plugin.get_setting("dc_ip", "4:149.154.167.220"))),
+            "buffer_size": clamp_int(self.plugin.get_setting("buffer_kb", "256"), 256, 16, 4096) * 1024,
+            "pool_size": clamp_int(self.plugin.get_setting("pool_size", "4"), 4, 1, 16),
+            "cf_enabled": bool(self.plugin.get_setting("cfproxy", True)),
+            "cf_domains": split_values(self.plugin.get_setting("cf_domains", "")) or list(CF_DEFAULT_DOMAINS),
+            "worker_domains": split_values(self.plugin.get_setting("worker_domains", "")),
+            "keepalive": clamp_int(self.plugin.get_setting("keepalive", "30"), 30, 5, 300),
+        }
+
+    def start(self) -> bool:
+        with self.lock:
+            if self.thread and self.thread.is_alive():
+                return True
+            self.ready.clear()
+            self.error = None
+            self.state = "Запуск…"
+            snapshot = self.config()
+            self.thread = threading.Thread(target=self.run, args=(snapshot,), name="TGWSProxy", daemon=True)
+            self.thread.start()
+        self.ready.wait(2.5)
+        return self.error is None and self.thread is not None and self.thread.is_alive()
+
+    def run(self, config: Dict[str, Any]):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self.loop = loop
+        try:
+            self.server = loop.run_until_complete(
+                asyncio.start_server(lambda reader, writer: self.handle(reader, writer, config), config["host"], config["port"])
+            )
+            self.state = f"Работает · {config['host']}:{config['port']}"
+            self.ready.set()
+            loop.run_forever()
+        except Exception as error:
+            self.error = error
+            self.state = f"Ошибка · {error}"
+            self.ready.set()
+        finally:
+            self.state = "Остановлен"
+            self.server = None
+            self.loop = None
+            try:
+                loop.close()
+            except Exception:
+                pass
+
+    def stop(self):
+        with self.lock:
+            loop = self.loop
+            if not loop or not loop.is_running():
+                self.state = "Остановлен"
+                return
+            async def shutdown():
+                if self.server:
+                    self.server.close()
+                    await self.server.wait_closed()
+                tasks = [task for task in asyncio.all_tasks(loop) if task is not asyncio.current_task(loop)]
+                for task in tasks:
+                    task.cancel()
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                loop.stop()
+            asyncio.run_coroutine_threadsafe(shutdown(), loop)
+
+    def restart(self):
+        self.stop()
+        thread = self.thread
+        if thread and thread.is_alive():
+            thread.join(2.0)
+        return self.start()
+
+    def inspect_handshake(self, handshake: bytes, secret: bytes) -> Optional[Tuple[int, bool, bytes, bytes]]:
+        prekey_iv = handshake[8:56]
+        key = hashlib.sha256(prekey_iv[:32] + secret).digest()
+        decrypted = AesCtr(key, prekey_iv[32:]).update(handshake)
+        protocol = decrypted[56:60]
+        if protocol not in (PROTO_TAG_ABRIDGED, PROTO_TAG_INTERMEDIATE, PROTO_TAG_SECURE):
+            return None
+        dc_index = int.from_bytes(decrypted[60:62], "little", signed=True)
+        return abs(dc_index), dc_index < 0, protocol, prekey_iv
+
+    def relay_init(self, protocol: bytes, dc_index: int) -> bytes:
+        while True:
+            value = bytearray(os.urandom(64))
+            if value[0] not in RESERVED_FIRST_BYTES and bytes(value[:4]) not in RESERVED_STARTS and bytes(value[4:8]) != RESERVED_CONTINUE:
+                break
+        source = bytes(value)
+        cipher = AesCtr(source[8:40], source[40:56])
+        encrypted = cipher.update(source)
+        tail = protocol + struct.pack("<h", dc_index) + os.urandom(2)
+        stream = bytes(encrypted[index] ^ source[index] for index in range(56, 64))
+        value[56:64] = bytes(tail[index] ^ stream[index] for index in range(8))
+        return bytes(value)
+
+    def crypto_context(self, client_prekey_iv: bytes, secret: bytes, relay_init: bytes) -> CryptoContext:
+        client_decrypt = AesCtr(hashlib.sha256(client_prekey_iv[:32] + secret).digest(), client_prekey_iv[32:])
+        reversed_value = client_prekey_iv[::-1]
+        client_encrypt = AesCtr(hashlib.sha256(reversed_value[:32] + secret).digest(), reversed_value[32:])
+        telegram_encrypt = AesCtr(relay_init[8:40], relay_init[40:56])
+        telegram_reversed = relay_init[8:56][::-1]
+        telegram_decrypt = AesCtr(telegram_reversed[:32], telegram_reversed[32:])
+        client_decrypt.update(ZERO_64)
+        telegram_encrypt.update(ZERO_64)
+        return CryptoContext(client_decrypt, client_encrypt, telegram_encrypt, telegram_decrypt)
+
+    async def handle(self, reader, writer, config: Dict[str, Any]):
+        self.connections += 1
+        try:
+            socket_value = writer.get_extra_info("socket")
+            if socket_value:
+                socket_value.setsockopt(1, 7, config["buffer_size"])
+                socket_value.setsockopt(1, 8, config["buffer_size"])
+            handshake = await asyncio.wait_for(reader.readexactly(64), timeout=10)
+            inspected = self.inspect_handshake(handshake, config["secret"])
+            if not inspected:
+                return
+            dc, is_media, protocol_tag, client_prekey_iv = inspected
+            protocol = {
+                PROTO_TAG_ABRIDGED: PROTO_ABRIDGED_INT,
+                PROTO_TAG_INTERMEDIATE: PROTO_INTERMEDIATE_INT,
+                PROTO_TAG_SECURE: PROTO_PADDED_INTERMEDIATE_INT,
+            }[protocol_tag]
+            dc_index = -dc if is_media else dc
+            relay_init = self.relay_init(protocol_tag, dc_index)
+            crypto = self.crypto_context(client_prekey_iv, config["secret"], relay_init)
+            splitter = MessageSplitter(relay_init, protocol)
+            upstream = await self.open_upstream(dc, is_media, config)
+            if upstream[0] == "ws":
+                ws = upstream[1]
+                await ws.send(relay_init)
+                await self.bridge_ws(reader, writer, ws, crypto, splitter, config["keepalive"])
+            else:
+                remote_reader, remote_writer = upstream[1], upstream[2]
+                remote_writer.write(relay_init)
+                await remote_writer.drain()
+                await self.bridge_tcp(reader, writer, remote_reader, remote_writer, crypto)
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError, OSError):
+            pass
+        except asyncio.CancelledError:
+            pass
+        except Exception as error:
+            self.plugin.log(f"TG WS Proxy: {error}")
+        finally:
+            self.connections = max(0, self.connections - 1)
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def open_upstream(self, dc: int, is_media: bool, config: Dict[str, Any]):
+        target = config["dc_map"].get(dc)
+        domains = ws_domains(dc, is_media)
+        if target:
+            for domain in domains:
+                try:
+                    return "ws", await RawWebSocket.connect(target, domain, 5.0)
+                except Exception:
+                    pass
+        default_ip = DC_DEFAULT_IPS.get(dc)
+        workers = list(config["worker_domains"])
+        random.shuffle(workers)
+        if default_ip:
+            for domain in workers[:config["pool_size"]]:
+                try:
+                    path = "/apiws?" + urlencode({"dst": default_ip, "dc": str(dc)})
+                    return "ws", await RawWebSocket.connect(domain, domain, 8.0, path)
+                except Exception:
+                    pass
+        if config["cf_enabled"]:
+            bases = list(config["cf_domains"])
+            random.shuffle(bases)
+            for base in bases[:config["pool_size"]]:
+                domain = f"kws{2 if dc == 203 else dc}.{base}"
+                try:
+                    return "ws", await RawWebSocket.connect(domain, domain, 8.0)
+                except Exception:
+                    pass
+        if default_ip:
+            remote_reader, remote_writer = await asyncio.wait_for(asyncio.open_connection(default_ip, 443), timeout=10)
+            return "tcp", remote_reader, remote_writer
+        raise ConnectionError(f"Неизвестный DC {dc}")
+
+    async def bridge_ws(self, reader, writer, ws, crypto, splitter, keepalive):
+        async def upload():
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    for part in splitter.flush():
+                        await ws.send(part)
+                    return
+                self.bytes_up += len(data)
+                encrypted = crypto.telegram_encrypt.update(crypto.client_decrypt.update(data))
+                for part in splitter.split(encrypted):
+                    await ws.send(part)
+        async def download():
+            while True:
+                data = await ws.receive()
+                if data is None:
+                    return
+                self.bytes_down += len(data)
+                writer.write(crypto.client_encrypt.update(crypto.telegram_decrypt.update(data)))
+                await writer.drain()
+        async def heartbeat():
+            while True:
+                await asyncio.sleep(keepalive)
+                ws.writer.write(ws.frame(9, b""))
+                await ws.writer.drain()
+        await self.run_group(upload(), download(), heartbeat())
+        await ws.close()
+
+    async def bridge_tcp(self, reader, writer, remote_reader, remote_writer, crypto):
+        async def upload():
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    return
+                self.bytes_up += len(data)
+                remote_writer.write(crypto.telegram_encrypt.update(crypto.client_decrypt.update(data)))
+                await remote_writer.drain()
+        async def download():
+            while True:
+                data = await remote_reader.read(65536)
+                if not data:
+                    return
+                self.bytes_down += len(data)
+                writer.write(crypto.client_encrypt.update(crypto.telegram_decrypt.update(data)))
+                await writer.drain()
+        await self.run_pair(upload(), download())
+        remote_writer.close()
+
+    async def run_pair(self, first, second):
+        await self.run_group(first, second)
+
+    async def run_group(self, *coroutines):
+        tasks = [asyncio.create_task(coroutine) for coroutine in coroutines]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def readable_bytes(value: int) -> str:
+    amount = float(value)
+    for unit in ("Б", "КБ", "МБ", "ГБ"):
+        if amount < 1024 or unit == "ГБ":
+            return f"{amount:.1f} {unit}"
+        amount /= 1024
+    return f"{amount:.1f} ГБ"
+
+
+def create_status_view(context, list_view, current_account, class_guid, resources_provider):
+    root = LinearLayout(context)
+    root.setOrientation(LinearLayout.VERTICAL)
+    padding = AndroidUtilities.dp(20)
+    root.setPadding(padding, padding, padding, padding)
+    background = GradientDrawable()
+    background.setCornerRadius(float(AndroidUtilities.dp(28)))
+    background.setColor(Theme.getColor(Theme.key_windowBackgroundWhite))
+    background.setStroke(AndroidUtilities.dp(1), Theme.getColor(Theme.key_windowBackgroundWhiteBlueText))
+    root.setBackground(background)
+    title = TextView(context)
+    title.setTextSize(21)
+    title.setTypeface(Typeface.DEFAULT_BOLD)
+    title.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText))
+    root.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
+    subtitle = TextView(context)
+    subtitle.setTextSize(14)
+    subtitle.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2))
+    root.addView(subtitle, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0, 0))
+    metrics = TextView(context)
+    metrics.setTextSize(13)
+    metrics.setGravity(Gravity.CENTER_VERTICAL)
+    metrics.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText))
+    root.addView(metrics, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 14, 0, 0, 0))
+    return root
+
+
+def bind_status_view(view, item, divider, adapter, list_view):
+    plugin = ACTIVE_PLUGIN
+    if not plugin or not plugin.runtime:
+        return
+    running = plugin.runtime.thread is not None and plugin.runtime.thread.is_alive() and plugin.runtime.error is None
+    view.getChildAt(0).setText(("●  " if running else "○  ") + plugin.runtime.state)
+    view.getChildAt(1).setText("MTProto → TLS WebSocket → Telegram DC")
+    view.getChildAt(2).setText(
+        f"Сессии {plugin.runtime.connections}   ↑ {readable_bytes(plugin.runtime.bytes_up)}   ↓ {readable_bytes(plugin.runtime.bytes_down)}"
+    )
+
+
+class TgWsProxyPlugin(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.runtime = None
+        self.change_lock = threading.Lock()
+
+    def on_plugin_load(self):
+        global ACTIVE_PLUGIN
+        ACTIVE_PLUGIN = self
+        saved_dc_map = str(self.get_setting("dc_ip", "4:149.154.167.220")).strip()
+        if saved_dc_map in ("2:149.154.167.220 4:149.154.167.220", "2:149.154.167.220,4:149.154.167.220"):
+            self.set_setting("dc_ip", "4:149.154.167.220", reload_settings=False)
+        self.runtime = ProxyRuntime(self)
+        if self.get_setting("enabled", True):
+            self.enable_proxy()
+
+    def on_plugin_unload(self):
+        global ACTIVE_PLUGIN
+        if self.runtime:
+            self.runtime.stop()
+        self.apply_telegram_proxy(False)
+        ACTIVE_PLUGIN = None
+
+    def on_app_event(self, event_type: AppEvent):
+        if event_type == AppEvent.START and self.get_setting("enabled", True):
+            self.enable_proxy()
+
+    def enable_proxy(self):
+        if not self.runtime:
+            return
+        def action():
+            with self.change_lock:
+                if self.runtime.start():
+                    self.apply_telegram_proxy(True)
+                else:
+                    self.apply_telegram_proxy(False)
+        threading.Thread(target=action, name="TGWSProxyEnable", daemon=True).start()
+
+    def disable_proxy(self):
+        if self.runtime:
+            self.runtime.stop()
+        self.apply_telegram_proxy(False)
+
+    def restart_proxy(self):
+        if not self.get_setting("enabled", True) or not self.runtime:
+            return
+        def action():
+            with self.change_lock:
+                if self.runtime.restart():
+                    self.apply_telegram_proxy(True)
+                else:
+                    self.apply_telegram_proxy(False)
+        threading.Thread(target=action, name="TGWSProxyRestart", daemon=True).start()
+
+    def apply_telegram_proxy(self, enabled: bool):
+        config = self.runtime.config() if self.runtime else {"port": 1443, "secret_hex": ""}
+        preferences = MessagesController.getGlobalMainSettings()
+        editor = preferences.edit()
+        if enabled:
+            address = "127.0.0.1"
+            port = config["port"]
+            secret = config["secret_hex"]
+            editor.putBoolean("proxy_enabled", True)
+            editor.putString("proxy_ip", address)
+            editor.putInt("proxy_port", port)
+            editor.putString("proxy_user", "")
+            editor.putString("proxy_pass", "")
+            editor.putString("proxy_secret", secret)
+            editor.apply()
+            info = SharedConfig.ProxyInfo(address, port, "", "", secret)
+            SharedConfig.currentProxy = SharedConfig.addProxy(info)
+            ConnectionsManager.setProxySettings(True, address, port, "", "", secret)
+        else:
+            editor.putBoolean("proxy_enabled", False)
+            editor.apply()
+            ConnectionsManager.setProxySettings(False, "", 1080, "", "", "")
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+
+    def on_enabled_change(self, value: bool):
+        if value:
+            self.enable_proxy()
+        else:
+            self.disable_proxy()
+
+    def on_config_change(self, value: Any):
+        self.restart_proxy()
+
+    def reset_secret(self, view):
+        self.set_setting("secret", os.urandom(16).hex(), reload_settings=True)
+        self.restart_proxy()
+
+    def open_author_channel(self, view):
+        fragment = get_last_fragment()
+        context = fragment.getParentActivity() if fragment else ApplicationLoader.applicationContext
+        Browser.openUrl(context, "https://t.me/Unvoidplugins")
+
+    def create_network_settings(self) -> List[Any]:
+        return [
+            Header(text="Локальный сервер"),
+            Input(key="host", text="Адрес прослушивания", default="127.0.0.1", subtext="Для самого телефона используйте 127.0.0.1", icon="msg_link", on_change=self.on_config_change),
+            Input(key="port", text="Порт", default="1443", subtext="Допустимый диапазон: 1024–65535", icon="msg_settings", on_change=self.on_config_change),
+            Input(key="secret", text="Secret", default="", subtext="32 шестнадцатеричных символа", icon="msg_permissions", on_change=self.on_config_change),
+            Text(text="Сгенерировать новый secret", subtext="Текущие подключения будут перезапущены", icon="msg_retry", accent=True, on_click=self.reset_secret),
+            Divider(),
+            Header(text="Маршрутизация"),
+            Input(key="dc_ip", text="DC → IP", default="4:149.154.167.220", subtext="Для загрузки фото и файлов оставьте только DC 4", icon="msg_map", on_change=self.on_config_change),
+            Switch(key="cfproxy", text="CfProxy fallback", default=True, subtext="Резервный маршрут при недоступности Telegram WebSocket", icon="msg_link", on_change=self.on_config_change),
+            Input(key="cf_domains", text="Свои CfProxy-домены", default="", subtext="Пусто — использовать встроенный пул", icon="msg_link", on_change=self.on_config_change),
+            Input(key="worker_domains", text="Cloudflare Worker-домены", default="", subtext="Список доменов через пробел", icon="msg_link", on_change=self.on_config_change),
+            Divider(),
+            Header(text="Производительность"),
+            Input(key="buffer_kb", text="Размер буфера, КБ", default="256", subtext="16–4096 КБ", icon="msg_settings", on_change=self.on_config_change),
+            Input(key="pool_size", text="Размер пула", default="4", subtext="1–16 fallback-маршрутов за цикл", icon="msg_list", on_change=self.on_config_change),
+            Input(key="keepalive", text="Keepalive, секунд", default="30", subtext="Интервал WebSocket ping", icon="msg_settings", on_change=self.on_config_change),
+        ]
+
+    def create_settings(self) -> List[Any]:
+        try:
+            fragment = get_last_fragment()
+            context = fragment.getParentActivity() if fragment else ApplicationLoader.applicationContext
+            status_view = create_status_view(context, None, 0, 0, None)
+            bind_status_view(status_view, None, False, None, None)
+            status = Custom(view=status_view)
+        except Exception:
+            status = Text(text=self.runtime.state if self.runtime else "Остановлен", subtext="MTProto → TLS WebSocket → Telegram DC", accent=True)
+        return [
+            status,
+            Header(text="Подключение"),
+            Switch(key="enabled", text="Подключить прокси", default=True, subtext="Запускает локальный сервер и включает его в exteraGram", icon="msg_link", on_change=self.on_enabled_change),
+            Text(text="Параметры прокси", subtext="Порт, DC, CfProxy и производительность", icon="msg_settings", create_sub_fragment=self.create_network_settings),
+            Divider(text="Прокси работает внутри процесса exteraGram и использует зашифрованные TLS WebSocket-соединения."),
+            Text(text="Автор — @Flux_Plugins", subtext="Открыть канал", icon="msg_channel", accent=True, on_click=self.open_author_channel),
+        ]

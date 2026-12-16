@@ -1,0 +1,1799 @@
+<!DOCTYPE html>
+<html lang="ru" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>RedMagic Cryo Cooler 8 Pro & 11S Pro — 3D Симулятор</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --rm-red: #ff1e42;
+            --rm-cyan: #00f0ff;
+            --rm-panel: rgba(11, 15, 23, 0.88);
+        }
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+        }
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #05070b;
+            font-family: 'Inter', sans-serif;
+            color: #f8fafc;
+        }
+        .font-mono-tech {
+            font-family: 'JetBrains Mono', monospace;
+        }
+        #canvas-container {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            touch-action: none;
+        }
+        .cyber-glass {
+            background: var(--rm-panel);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.75);
+        }
+        .cyber-border-red {
+            border-color: rgba(255, 30, 66, 0.65) !important;
+            box-shadow: 0 0 18px rgba(255, 30, 66, 0.25);
+        }
+        .cyber-border-cyan {
+            border-color: rgba(0, 240, 255, 0.65) !important;
+            box-shadow: 0 0 18px rgba(0, 240, 255, 0.25);
+        }
+        input[type=range] {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            background: transparent;
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 6px;
+            cursor: pointer;
+            background: rgba(255, 255, 255, 0.16);
+            border-radius: 999px;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            height: 18px;
+            width: 18px;
+            border-radius: 50%;
+            background: #00f0ff;
+            cursor: pointer;
+            -webkit-appearance: none;
+            margin-top: -6px;
+            box-shadow: 0 0 10px #00f0ff;
+            border: 2px solid #ffffff;
+        }
+        input[type=range].slider-hot::-webkit-slider-thumb {
+            background: #ff3b30;
+            box-shadow: 0 0 10px #ff3b30;
+        }
+        ::-webkit-scrollbar {
+            width: 4px;
+            height: 4px;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.22);
+            border-radius: 999px;
+        }
+        .thermal-gradient-bar {
+            background: linear-gradient(90deg, #12002b 0%, #002bff 22%, #00f0ff 42%, #00ff66 58%, #ffee00 76%, #ff2a00 92%, #ffffff 100%);
+        }
+    </style>
+</head>
+<body class="relative select-none">
+
+    <!-- 3D WebGL Viewport -->
+    <div id="canvas-container"></div>
+
+    <!-- Top Compact Telemetry Bar -->
+    <header id="top-hud" class="fixed top-0 left-0 right-0 z-20 p-2 sm:p-3 pointer-events-none transition-transform duration-300">
+        <div class="max-w-7xl mx-auto w-full flex flex-wrap items-center justify-between gap-1.5">
+            <!-- Brand & Model Badge -->
+            <div class="cyber-glass rounded-xl px-2.5 py-1.5 pointer-events-auto flex items-center gap-2 border-l-4 border-l-rose-500">
+                <div class="w-7 h-7 rounded-lg bg-rose-600/25 border border-rose-500/60 flex items-center justify-center text-rose-400 font-black text-xs">
+                    RM
+                </div>
+                <div>
+                    <div class="flex items-center gap-1.5">
+                        <span class="text-xs sm:text-sm font-extrabold tracking-wide text-white">CRYO COOLER 8 PRO</span>
+                        <span class="text-[9px] font-mono-tech px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">36W • -25°C</span>
+                    </div>
+                    <p class="text-[10px] text-slate-400 hidden sm:block">RedMagic 11S Pro (8 Elite Gen 5) • Физика Пельтье</p>
+                </div>
+            </div>
+
+            <!-- Live Temperature Readouts -->
+            <div class="cyber-glass rounded-xl px-2.5 py-1 pointer-events-auto flex items-center gap-2 sm:gap-4">
+                <div class="flex flex-col items-center">
+                    <span class="text-[8px] sm:text-[9px] uppercase text-slate-400">База (Холод)</span>
+                    <div class="flex items-center gap-1">
+                        <span id="hud-tcold" class="font-mono-tech text-xs sm:text-base font-extrabold text-cyan-400">-18.4°C</span>
+                        <span id="hud-ice-icon" class="text-[10px]">❄️</span>
+                    </div>
+                </div>
+                <div class="h-5 w-px bg-white/10"></div>
+                <div class="flex flex-col items-center">
+                    <span class="text-[8px] sm:text-[9px] uppercase text-slate-400">Радиатор</span>
+                    <span id="hud-thot" class="font-mono-tech text-xs sm:text-base font-extrabold text-amber-400">+33.2°C</span>
+                </div>
+                <div class="h-5 w-px bg-white/10"></div>
+                <div class="flex flex-col items-center">
+                    <span class="text-[8px] sm:text-[9px] uppercase text-slate-400">11S Pro Чип</span>
+                    <span id="hud-tcpu" class="font-mono-tech text-xs sm:text-base font-extrabold text-emerald-400">СНЯТ</span>
+                </div>
+                <div class="h-5 w-px bg-white/10 hidden md:block"></div>
+                <div class="hidden md:flex flex-col items-center">
+                    <span class="text-[9px] uppercase text-slate-400">Обороты</span>
+                    <span id="hud-rpm" class="font-mono-tech text-sm font-bold text-slate-200">6500 RPM</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- FLIR Thermal Legend Bar -->
+        <div id="flir-legend" class="hidden max-w-md mx-auto mt-1.5 w-full cyber-glass rounded-xl px-3 py-1 pointer-events-auto border border-amber-500/40">
+            <div class="flex items-center justify-between text-[9px] font-mono-tech text-slate-200 mb-0.5">
+                <span>-25°C (Лёд)</span>
+                <span class="text-amber-400 font-bold">ИК-ТЕПЛОВИЗОР FLIR</span>
+                <span>+75°C (Пекло)</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full thermal-gradient-bar"></div>
+        </div>
+    </header>
+
+    <!-- Camera Presets & Quick Toggles Bar (Top Right / Side) -->
+    <div id="quick-bar" class="fixed top-16 sm:top-20 right-2.5 z-20 flex flex-col gap-1.5 pointer-events-auto">
+        <button id="btn-hide-ui" class="cyber-glass hover:bg-white/10 px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-200 flex items-center justify-end gap-1.5 transition active:scale-95">
+            <span>👁️</span>
+            <span id="hide-ui-label" class="hidden sm:inline">Скрыть UI</span>
+        </button>
+        <button id="btn-toggle-phone" class="cyber-glass hover:border-cyan-400/60 px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-200 flex items-center justify-end gap-1.5 transition active:scale-95">
+            <span>📱</span>
+            <span id="phone-btn-label">11S Pro: ВЫКЛ</span>
+        </button>
+        <button id="btn-toggle-clip" class="cyber-glass hover:border-cyan-400/60 px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-200 flex items-center justify-end gap-1.5 transition active:scale-95">
+            <span>📎</span>
+            <span id="clip-btn-label">Клипса: ВЫКЛ</span>
+        </button>
+        <button id="btn-toggle-flir" class="cyber-glass hover:border-amber-400/60 px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-200 flex items-center justify-end gap-1.5 transition active:scale-95">
+            <span>🌡️</span>
+            <span class="hidden sm:inline">Тепловизор</span>
+        </button>
+        <button id="btn-toggle-airflow" class="cyber-glass cyber-border-cyan px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-200 flex items-center justify-end gap-1.5 transition active:scale-95">
+            <span>💨</span>
+            <span class="hidden sm:inline">Поток воздуха</span>
+        </button>
+    </div>
+
+    <!-- Camera Angle Presets Pill Bar (Left Side) -->
+    <div id="cam-bar" class="fixed top-16 sm:top-20 left-2.5 z-20 flex flex-col gap-1 pointer-events-auto">
+        <div class="text-[9px] font-mono-tech uppercase text-slate-400 px-1">Ракурсы 3D:</div>
+        <button data-cam="front" class="cam-btn cyber-glass px-2.5 py-1 rounded-lg text-[10px] font-semibold text-left hover:text-cyan-300 transition">🎯 Спереди (Сетка)</button>
+        <button data-cam="side" class="cam-btn cyber-glass px-2.5 py-1 rounded-lg text-[10px] font-semibold text-left hover:text-cyan-300 transition">📐 Сбоку (COOLER)</button>
+        <button data-cam="port" class="cam-btn cyber-glass px-2.5 py-1 rounded-lg text-[10px] font-semibold text-left hover:text-cyan-300 transition">🔌 Выдув (Type-C)</button>
+        <button data-cam="back" class="cam-btn cyber-glass px-2.5 py-1 rounded-lg text-[10px] font-semibold text-left hover:text-cyan-300 transition">❄️ Термобаза / 11S</button>
+        <button data-cam="screen" class="cam-btn cyber-glass px-2.5 py-1 rounded-lg text-[10px] font-semibold text-left hover:text-cyan-300 transition">📊 Экран AnTuTu</button>
+    </div>
+
+    <!-- Selected Part Floating Inspector Card -->
+    <div id="part-card" class="hidden fixed top-44 left-2.5 sm:left-40 z-30 w-72 sm:w-80 cyber-glass cyber-border-cyan rounded-2xl p-3 pointer-events-auto">
+        <div class="flex items-start justify-between gap-2 mb-1">
+            <div>
+                <span id="part-badge" class="text-[9px] font-mono-tech uppercase px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300">Слой #1</span>
+                <h3 id="part-name" class="text-xs sm:text-sm font-bold text-white mt-0.5">Карбоновый кожух</h3>
+            </div>
+            <button id="btn-close-part" class="text-slate-400 hover:text-white px-1.5 py-0.5 rounded bg-white/5 text-xs">✕</button>
+        </div>
+        <p id="part-desc" class="text-[11px] text-slate-300 leading-snug mb-2"></p>
+        <div class="flex items-center justify-between text-[11px] bg-black/50 rounded-xl px-2.5 py-1.5 border border-white/10">
+            <span class="text-slate-400">Температура узла:</span>
+            <span id="part-temp" class="font-mono-tech font-extrabold text-cyan-400">-18.0°C</span>
+        </div>
+    </div>
+
+    <!-- Bottom Control Sheet (Mobile-First & Desktop Dock) -->
+    <aside id="bottom-drawer" class="fixed bottom-0 left-0 right-0 lg:left-auto lg:right-4 lg:bottom-4 lg:w-[430px] z-20 cyber-glass rounded-t-2xl lg:rounded-2xl flex flex-col max-h-[44vh] lg:max-h-[78vh] transition-transform duration-300">
+        <!-- Tab Bar Header -->
+        <div class="flex items-center justify-between px-2.5 py-2 border-b border-white/10 gap-1">
+            <div class="flex items-center gap-1 bg-black/50 p-1 rounded-xl flex-1 overflow-x-auto">
+                <button data-tab="pane-power" class="tab-btn flex-1 py-1.5 px-2 rounded-lg text-[11px] font-bold bg-rose-600 text-white whitespace-nowrap transition">
+                    ⚡ Питание
+                </button>
+                <button data-tab="pane-explode" class="tab-btn flex-1 py-1.5 px-2 rounded-lg text-[11px] font-bold text-slate-300 hover:text-white whitespace-nowrap transition">
+                    🔧 Разборка 3D
+                </button>
+                <button data-tab="pane-stress" class="tab-btn flex-1 py-1.5 px-2 rounded-lg text-[11px] font-bold text-slate-300 hover:text-white whitespace-nowrap transition">
+                    🔥 Фен и 11S Pro
+                </button>
+            </div>
+            <button id="btn-collapse-drawer" class="p-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold px-2.5" title="Свернуть/Развернуть">
+                ▼
+            </button>
+        </div>
+
+        <!-- Drawer Scrollable Body -->
+        <div id="drawer-body" class="p-3 overflow-y-auto space-y-3 flex-1">
+
+            <!-- TAB 1: POWER & COOLING MODES -->
+            <div id="pane-power" class="tab-pane space-y-3">
+                <div>
+                    <div class="flex justify-between items-center mb-1.5">
+                        <span class="text-[11px] font-bold uppercase text-slate-300">Блок питания Type-C</span>
+                        <span id="ui-watts-label" class="font-mono-tech text-xs font-extrabold text-rose-400">36 Вт (Родной RM)</span>
+                    </div>
+                    <div class="grid grid-cols-3 gap-1.5">
+                        <button data-pwr="0" class="pwr-btn p-2 rounded-xl bg-white/5 border border-white/10 text-left transition">
+                            <div class="text-xs font-bold text-slate-200">0 Вт</div>
+                            <div class="text-[9px] text-slate-400">Выключен</div>
+                        </button>
+                        <button data-pwr="20" class="pwr-btn p-2 rounded-xl bg-white/5 border border-white/10 text-left transition">
+                            <div class="text-xs font-bold text-slate-200">20 Вт (Авто)</div>
+                            <div class="text-[9px] text-slate-400">~65% холода</div>
+                        </button>
+                        <button data-pwr="36" class="pwr-btn p-2 rounded-xl bg-rose-600/25 border border-rose-500 text-left transition cyber-border-red">
+                            <div class="text-xs font-bold text-white">36 Вт MAX</div>
+                            <div class="text-[9px] text-rose-300">До -25°C</div>
+                        </button>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="flex justify-between items-center mb-1.5">
+                        <span class="text-[11px] font-bold uppercase text-slate-300">Режим в приложении RedMagic</span>
+                        <span id="ui-mode-label" class="font-mono-tech text-[11px] text-cyan-400">Diablo (6500 RPM)</span>
+                    </div>
+                    <div class="grid grid-cols-3 gap-1.5">
+                        <button data-mode="balance" class="mode-btn py-1.5 px-2 rounded-xl bg-white/5 border border-white/10 text-[11px] font-semibold text-slate-300">
+                            Balance
+                        </button>
+                        <button data-mode="rise" class="mode-btn py-1.5 px-2 rounded-xl bg-white/5 border border-white/10 text-[11px] font-semibold text-slate-300">
+                            Rise
+                        </button>
+                        <button data-mode="diablo" class="mode-btn py-1.5 px-2 rounded-xl bg-cyan-500/20 border border-cyan-400 text-[11px] font-bold text-white">
+                            🔥 Diablo
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Live Physics Summary Box -->
+                <div class="grid grid-cols-3 gap-1.5 bg-black/50 p-2 rounded-xl border border-white/5 text-center">
+                    <div>
+                        <span class="text-[9px] text-slate-400 block">Перепад ΔT</span>
+                        <span id="diag-dt" class="font-mono-tech text-xs font-bold text-cyan-300">51.6°C</span>
+                    </div>
+                    <div>
+                        <span class="text-[9px] text-slate-400 block">Отвод тепла</span>
+                        <span id="diag-q" class="font-mono-tech text-xs font-bold text-amber-300">54.2 Вт</span>
+                    </div>
+                    <div>
+                        <span class="text-[9px] text-slate-400 block">Слой льда</span>
+                        <span id="diag-ice" class="font-mono-tech text-xs font-bold text-cyan-400">1.8 мм</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- TAB 2: 3D EXPLODED VIEW (DISASSEMBLY) -->
+            <div id="pane-explode" class="tab-pane hidden space-y-2.5">
+                <div class="bg-black/40 p-2.5 rounded-xl border border-white/10">
+                    <div class="flex justify-between items-center mb-1">
+                        <span class="text-xs font-bold text-cyan-400">🔧 Взрыв-схема (Разборка кулера)</span>
+                        <span id="explode-val" class="font-mono-tech text-xs font-bold text-white">0%</span>
+                    </div>
+                    <input id="slider-explode" type="range" min="0" max="100" value="0">
+                    <div class="flex gap-1.5 mt-2">
+                        <button id="btn-exp-0" class="flex-1 py-1 rounded-lg bg-white/10 text-[11px] font-bold text-slate-200 hover:bg-white/15">Собрать (0%)</button>
+                        <button id="btn-exp-100" class="flex-1 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400/50 text-[11px] font-bold text-cyan-300 hover:bg-cyan-500/30">Разобрать (100%)</button>
+                    </div>
+                </div>
+
+                <div class="text-[10px] text-slate-400">Нажми на узел в списке или на самой 3D-модели:</div>
+                <div class="grid grid-cols-2 gap-1.5">
+                    <button data-layer="0" class="layer-btn p-2 rounded-xl bg-white/5 border border-white/10 text-left hover:bg-white/10">
+                        <div class="text-[11px] font-bold text-white">1. Клипса-зажим</div>
+                        <div class="text-[9px] text-slate-400">Съемные лапки &lt; o &gt;</div>
+                    </button>
+                    <button data-layer="1" class="layer-btn p-2 rounded-xl bg-white/5 border border-white/10 text-left hover:bg-white/10">
+                        <div class="text-[11px] font-bold text-white">2. Карбон + Сетка</div>
+                        <div class="text-[9px] text-slate-400">Сотовая решетка RM</div>
+                    </button>
+                    <button data-layer="2" class="layer-btn p-2 rounded-xl bg-white/5 border border-white/10 text-left hover:bg-white/10">
+                        <div class="text-[11px] font-bold text-white">3. RGB + Крыльчатка</div>
+                        <div class="text-[9px] text-slate-400">7 лопастей 6500 RPM</div>
+                    </button>
+                    <button data-layer="3" class="layer-btn p-2 rounded-xl bg-white/5 border border-white/10 text-left hover:bg-white/10">
+                        <div class="text-[11px] font-bold text-white">4. Радиатор + Type-C</div>
+                        <div class="text-[9px] text-slate-400">Х-распорки + Вставки</div>
+                    </button>
+                    <button data-layer="4" class="layer-btn p-2 rounded-xl bg-white/5 border border-white/10 text-left hover:bg-white/10">
+                        <div class="text-[11px] font-bold text-white">5. Пельтье TEC 36W</div>
+                        <div class="text-[9px] text-rose-400">Тепловой насос 40×40</div>
+                    </button>
+                    <button data-layer="5" class="layer-btn p-2 rounded-xl bg-white/5 border border-white/10 text-left hover:bg-white/10">
+                        <div class="text-[11px] font-bold text-white">6. Магнитная база</div>
+                        <div class="text-[9px] text-cyan-400">Термосиликон + Лёд</div>
+                    </button>
+                </div>
+            </div>
+
+            <!-- TAB 3: HOT AIR STORM & REDMAGIC 11S PRO LOAD -->
+            <div id="pane-stress" class="tab-pane hidden space-y-2.5">
+                <div class="bg-black/40 p-2.5 rounded-xl border border-white/10 space-y-2">
+                    <div class="flex justify-between items-center">
+                        <span class="text-[11px] font-bold text-amber-400">🌡️ Температура воздуха вокруг</span>
+                        <span id="ambient-val" class="font-mono-tech text-xs font-extrabold text-amber-300">+22°C</span>
+                    </div>
+                    <input id="slider-ambient" type="range" min="-5" max="75" value="22" class="slider-hot">
+                    <button id="btn-hot-storm" class="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-orange-600/30 to-rose-600/30 border border-orange-500/60 text-xs font-bold text-orange-200 flex items-center justify-between transition active:scale-98">
+                        <span>🔥 Запустить фен (Горячий шторм +60°C)</span>
+                        <span id="storm-badge" class="font-mono-tech text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-slate-300">ВЫКЛ</span>
+                    </button>
+                </div>
+
+                <div>
+                    <div class="flex justify-between items-center mb-1">
+                        <span class="text-[11px] font-bold uppercase text-slate-300">Нагрузка RedMagic 11S Pro</span>
+                        <span id="load-val" class="font-mono-tech text-[11px] text-cyan-400">Без телефона (0 Вт)</span>
+                    </div>
+                    <div class="grid grid-cols-1 gap-1.5">
+                        <button data-load="0" class="load-btn py-1.5 px-2.5 rounded-xl bg-cyan-500/20 border border-cyan-400 text-xs font-bold text-white flex justify-between">
+                            <span>❄️ Кулер снят (Тест заморозки до -25°C)</span>
+                            <span class="font-mono-tech text-cyan-300">0 Вт</span>
+                        </button>
+                        <button data-load="12" class="load-btn py-1.5 px-2.5 rounded-xl bg-white/5 border border-white/10 text-xs font-semibold text-slate-300 flex justify-between">
+                            <span>🎮 Delta Force / Titanfall 2 (144 Гц)</span>
+                            <span class="font-mono-tech text-amber-300">12 Вт</span>
+                        </button>
+                        <button data-load="18" class="load-btn py-1.5 px-2.5 rounded-xl bg-white/5 border border-white/10 text-xs font-semibold text-slate-300 flex justify-between">
+                            <span>🚀 Стресс-тест AnTuTu V11 (8 Elite Gen 5)</span>
+                            <span class="font-mono-tech text-rose-400">18 Вт ПЕКЛО</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </aside>
+
+    <script>
+        // ============================================================================
+        // 1. LAYER METADATA FOR 3D INSPECTION
+        // ============================================================================
+        const LAYER_INFO = [
+            {
+                badge: "Слой #1 • Крепление",
+                name: "Съёмная клипса Cryo Cooler 8 Pro Clip",
+                desc: "Металлическая прижимная планка с гравировкой < (o) > и двумя пружинными захватами с мягкими силиконовыми лапками. Позволяет закрепить кулер на любом смартфоне без магнитов.",
+                getTemp: (s) => s.tAir
+            },
+            {
+                badge: "Слой #2 • Лицевая панель",
+                name: "Карбоновый кожух + Сотовая сетка",
+                desc: "Корпус формы скруглённого квадрата (squircle) с текстурой карбона, чёрной шестигранной сотовой решёткой воздухозаборника и глянцевым медальоном с белым логотипом RedMagic.",
+                getTemp: (s) => s.tAir
+            },
+            {
+                badge: "Слой #3 • Турбина и RGB",
+                name: "7-лопастной кулер + Радужное RGB-кольцо",
+                desc: "Высокооборотная крыльчатка (до 6500 об/мин) в паре с объёмным неоновым RGB-диффузором, светящимся сквозь переднюю сетку и боковые прорези корпуса.",
+                getTemp: (s) => s.tAir + (s.tHot - s.tAir) * 0.25
+            },
+            {
+                badge: "Слой #4 • Теплообменник",
+                name: "Сквозной радиатор + Карбоновые боковины",
+                desc: "Массив тонких чёрно-алюминиевых рёбер, боковые карбоновые панели с надписью COOLER, диагональные Х-образные распорки выдува, порт Type-C и светящаяся полоса REDMAGIC.",
+                getTemp: (s) => s.tHot
+            },
+            {
+                badge: "Слой #5 • Сердце заморозки",
+                name: "Полупроводниковый модуль Пельтье (TEC 36W)",
+                desc: "Керамическая пластина 40×40 мм (Bi₂Te₃). При питании 36 Вт создаёт экстремальный перепад температур, уводя холодную грань до -25°C и сбрасывая тепло на радиатор.",
+                getTemp: (s) => s.tCold
+            },
+            {
+                badge: "Слой #6 • Контактная площадка",
+                name: "Магнитная термобаза + Кристаллы льда",
+                desc: "Теплопроводная силиконовая площадка со встроенным магнитным кольцом. При отрицательной температуре покрывается каплями росы и настоящей коркой льда.",
+                getTemp: (s) => s.tCold
+            }
+        ];
+
+        // ============================================================================
+        // 2. THERMODYNAMIC SIMULATION STATE
+        // ============================================================================
+        const state = {
+            powerWatts: 36,          // 0, 20, 36 W
+            mode: 'diablo',          // 'balance', 'rise', 'diablo'
+            tAir: 22.0,              // Ambient temperature (-5 to +75°C)
+            hotStorm: false,         // 60°C hairdryer storm mode
+            phoneAttached: false,    // RedMagic 11S Pro attached
+            clipAttached: false,     // Mechanical clip attached
+            phoneLoadWatts: 0,       // 0W, 12W, 18W
+            explode: 0.0,            // Current 0..1
+            targetExplode: 0.0,      // Target 0..1
+            flirMode: false,         // Thermal camera view
+            showAirflow: true,       // 3D particles
+            uiHidden: false,
+
+            // Live physics variables
+            tCold: -16.5,
+            tHot: 33.0,
+            tCpu: 28.0,
+            fanRpm: 6500,
+            qExhaust: 52.0,
+            iceMm: 1.5,
+            antutuScore: 4248500,
+            cpuGhz: 4.47,
+            selectedLayer: null
+        };
+
+        function updateThermodynamics(dt) {
+            const step = Math.min(dt, 0.05);
+
+            // Mode multiplier
+            const modeFactor = state.mode === 'diablo' ? 1.0 : (state.mode === 'rise' ? 0.84 : 0.65);
+            const effectiveWatts = state.powerWatts * modeFactor;
+
+            // Target RPM
+            let targetRpm = 0;
+            if (state.powerWatts > 0) {
+                const baseRpm = state.powerWatts === 36 ? 6500 : 4800;
+                targetRpm = baseRpm * (0.6 + 0.4 * modeFactor);
+            }
+            state.fanRpm += (targetRpm - state.fanRpm) * Math.min(1, step * 5.0);
+
+            // Peltier heat pumping capacity (calibrated so 36W unloaded reaches -20°C to -25°C)
+            const kTec = 0.56; // W/K internal thermal back-conductance
+            let qMaxPump = 0;
+            if (effectiveWatts > 0) {
+                qMaxPump = 31.5 * Math.pow(effectiveWatts / 36.0, 0.76);
+            }
+
+            const deltaT = state.tHot - state.tCold;
+            const qPumped = qMaxPump - kTec * deltaT;
+
+            // Ambient heat leak onto cold plate (increases during Hot Air Storm)
+            const kLeak = state.hotStorm ? 0.28 : 0.13;
+            const qAmbientLeak = (state.tAir - state.tCold) * kLeak;
+
+            // Smartphone heat transfer
+            let qPhoneToCold = 0;
+            if (state.phoneAttached) {
+                const kCoupling = 0.92;
+                qPhoneToCold = (state.tCpu - state.tCold) * kCoupling;
+                const qPassivePhone = (state.tCpu - state.tAir) * 0.24;
+                const dCpu = (state.phoneLoadWatts - qPhoneToCold - qPassivePhone) / 7.5;
+                state.tCpu += dCpu * step;
+            } else {
+                state.tCpu += ((state.tAir + 5.0) - state.tCpu) * step * 2.0;
+            }
+
+            // Update Cold Plate Temperature
+            const netCold = qAmbientLeak + qPhoneToCold - qPumped;
+            state.tCold += (netCold / 3.8) * step;
+            // Clamp minimum physical limit around -25.5°C per spec
+            if (state.tCold < -25.5) state.tCold = -25.5;
+
+            // Update Heatsink Temperature
+            const pJoule = effectiveWatts * 0.86;
+            const qIntoHot = Math.max(0, pJoule + qPumped);
+            const rpmNorm = state.fanRpm / 6500.0;
+            let rHeatsink = 2.4 / (1.0 + 11.5 * Math.pow(rpmNorm, 0.85));
+            if (state.hotStorm && state.fanRpm < 800) rHeatsink = 0.4;
+
+            state.qExhaust = Math.max(0, (state.tHot - state.tAir) / rHeatsink);
+            const netHot = qIntoHot - state.qExhaust;
+            state.tHot += (netHot / 6.8) * step;
+
+            // Ice growth when T_cold < 0°C
+            if (state.tCold < 0) {
+                const targetIce = Math.min(2.8, Math.abs(state.tCold) * 0.12);
+                state.iceMm += (targetIce - state.iceMm) * step * 2.0;
+            } else {
+                state.iceMm = Math.max(0, state.iceMm - step * 3.0);
+            }
+
+            // Snapdragon 8 Elite Gen 5 Leading Version Clock & AnTuTu V11 Score
+            if (state.tCpu <= 36) {
+                state.cpuGhz = 4.47;
+                state.antutuScore = Math.round(4215000 + Math.max(0, (36 - state.tCpu) * 2600));
+            } else if (state.tCpu <= 46) {
+                const f = (state.tCpu - 36) / 10.0;
+                state.cpuGhz = 4.47 - f * 0.28;
+                state.antutuScore = Math.round(4215000 - f * 155000);
+            } else {
+                const over = Math.min(35, state.tCpu - 46);
+                state.cpuGhz = Math.max(2.55, 4.19 - over * 0.055);
+                state.antutuScore = Math.round(Math.max(3150000, 4060000 - over * 29000));
+            }
+        }
+
+        // ============================================================================
+        // 3. PROCEDURAL TEXTURES (CARBON FIBER, HEX MESH, RAINBOW RGB, 11S PRO BACK)
+        // ============================================================================
+        function createCarbonTexture() {
+            const c = document.createElement('canvas');
+            c.width = 256; c.height = 256;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#15181e';
+            ctx.fillRect(0, 0, 256, 256);
+            for (let y = 0; y < 256; y += 8) {
+                for (let x = 0; x < 256; x += 8) {
+                    const shift = ((x + y) / 8) % 2 === 0;
+                    ctx.fillStyle = shift ? '#242933' : '#0f1217';
+                    ctx.fillRect(x, y, 7, 7);
+                    ctx.fillStyle = shift ? '#313846' : '#181c24';
+                    ctx.fillRect(x + 1, y + 1, 3, 3);
+                }
+            }
+            const tex = new THREE.CanvasTexture(c);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(3, 3);
+            return tex;
+        }
+
+        function createRainbowTexture() {
+            const c = document.createElement('canvas');
+            c.width = 512; c.height = 64;
+            const ctx = c.getContext('2d');
+            const grad = ctx.createLinearGradient(0, 0, 512, 0);
+            grad.addColorStop(0.0, '#ff0066');
+            grad.addColorStop(0.18, '#ff7700');
+            grad.addColorStop(0.36, '#ffee00');
+            grad.addColorStop(0.55, '#00ff66');
+            grad.addColorStop(0.75, '#00f0ff');
+            grad.addColorStop(0.90, '#9933ff');
+            grad.addColorStop(1.0, '#ff0066');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 512, 64);
+            const tex = new THREE.CanvasTexture(c);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.ClampToEdgeWrapping;
+            return tex;
+        }
+
+        function createSideCoolerLabelTexture() {
+            const c = document.createElement('canvas');
+            c.width = 256; c.height = 512;
+            const ctx = c.getContext('2d');
+            // Carbon weave background
+            ctx.fillStyle = '#14171d';
+            ctx.fillRect(0, 0, 256, 512);
+            for (let y = 0; y < 512; y += 16) {
+                for (let x = 0; x < 256; x += 16) {
+                    ctx.fillStyle = ((x + y) / 16) % 2 === 0 ? '#262b36' : '#101318';
+                    ctx.fillRect(x, y, 14, 14);
+                }
+            }
+            // Border lines
+            ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+            ctx.lineWidth = 4;
+            ctx.strokeRect(10, 10, 236, 492);
+
+            // Vertical text "COOLER / DESIGNED BY REDMAGIC" matching reference photo #2
+            ctx.save();
+            ctx.translate(128, 256);
+            ctx.rotate(-Math.PI / 2);
+            ctx.fillStyle = '#f1f5f9';
+            ctx.font = '800 54px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('COOLER', 0, -4);
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = '700 18px JetBrains Mono, monospace';
+            ctx.fillText('DESIGNED BY REDMAGIC', 0, 32);
+            ctx.restore();
+            return new THREE.CanvasTexture(c);
+        }
+
+        function createRedMagicHubLogoTexture() {
+            const c = document.createElement('canvas');
+            c.width = 256; c.height = 256;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#090b10';
+            ctx.fillRect(0, 0, 256, 256);
+
+            // Metallic outer ring
+            ctx.strokeStyle = '#64748b';
+            ctx.lineWidth = 8;
+            ctx.beginPath();
+            ctx.arc(128, 128, 116, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Draw crisp white stylized RedMagic shield/mask emblem
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            // Center spear
+            ctx.moveTo(128, 42);
+            ctx.lineTo(140, 95);
+            ctx.lineTo(128, 212);
+            ctx.lineTo(116, 95);
+            ctx.closePath();
+            ctx.fill();
+
+            // Left wing
+            ctx.beginPath();
+            ctx.moveTo(74, 58);
+            ctx.lineTo(106, 85);
+            ctx.lineTo(102, 145);
+            ctx.lineTo(114, 195);
+            ctx.lineTo(80, 150);
+            ctx.lineTo(70, 95);
+            ctx.closePath();
+            ctx.fill();
+
+            // Right wing
+            ctx.beginPath();
+            ctx.moveTo(182, 58);
+            ctx.lineTo(150, 85);
+            ctx.lineTo(154, 145);
+            ctx.lineTo(142, 195);
+            ctx.lineTo(176, 150);
+            ctx.lineTo(186, 95);
+            ctx.closePath();
+            ctx.fill();
+
+            return new THREE.CanvasTexture(c);
+        }
+
+        function create11SProBackTexture() {
+            const c = document.createElement('canvas');
+            c.width = 512; c.height = 1024;
+            const ctx = c.getContext('2d');
+
+            // Metallic Silver Deuterium Industrial Base
+            const bgGrad = ctx.createLinearGradient(0, 0, 512, 1024);
+            bgGrad.addColorStop(0, '#cfd6df');
+            bgGrad.addColorStop(0.5, '#b8c2ce');
+            bgGrad.addColorStop(1, '#aeb8c5');
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, 512, 1024);
+
+            // Outer frame bevel lines
+            ctx.strokeStyle = '#8b95a5';
+            ctx.lineWidth = 6;
+            ctx.strokeRect(16, 16, 480, 992);
+
+            // Top Matte Metallic Camera & Logo Island (Matching Reference Photo #5)
+            ctx.fillStyle = '#a3adb9';
+            ctx.fillRect(28, 30, 456, 290);
+            ctx.strokeStyle = '#7e8896';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(28, 30, 456, 290);
+
+            // Frosted Square Window on Top Right with RedMagic Emblem
+            ctx.fillStyle = '#8f99a8';
+            ctx.beginPath();
+            ctx.roundRect(245, 42, 220, 165, 18);
+            ctx.fill();
+            ctx.fillStyle = '#d8dee6';
+            ctx.font = '900 38px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('REDMAGIC', 355, 135);
+
+            // Snapdragon 8 Elite Gen 5 Badge below frosted window
+            ctx.fillStyle = '#9aa4b2';
+            ctx.fillRect(365, 222, 95, 78);
+            ctx.strokeStyle = '#cbd5e1';
+            ctx.strokeRect(365, 222, 95, 78);
+            ctx.fillStyle = '#e2e8f0';
+            ctx.font = '700 13px JetBrains Mono, monospace';
+            ctx.fillText('SNAPDRAGON', 412, 250);
+            ctx.font = '800 16px Inter, sans-serif';
+            ctx.fillText('8 ELITE', 412, 275);
+
+            // Prominent Blue Segmented Magnetic Ring in Center (Matching Photo #5)
+            const cx = 256, cy = 545, rOuter = 175, rInner = 142;
+            // Inner metallic circle
+            ctx.fillStyle = '#c4ccd6';
+            ctx.beginPath();
+            ctx.arc(cx, cy, rInner, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#94a3b8';
+            ctx.lineWidth = 5;
+            ctx.stroke();
+
+            // Outer dark groove for magnetic ring
+            ctx.strokeStyle = '#1e293b';
+            ctx.lineWidth = 24;
+            ctx.beginPath();
+            ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Vibrant Blue Ring Segments
+            ctx.strokeStyle = '#0055ff';
+            ctx.lineWidth = 18;
+            const segments = [
+                [-0.7, 0.7],
+                [0.9, 2.2],
+                [2.4, 3.8],
+                [4.0, 5.3]
+            ];
+            segments.forEach(([a1, a2]) => {
+                ctx.beginPath();
+                ctx.arc(cx, cy, rOuter, a1, a2);
+                ctx.stroke();
+            });
+
+            // 4 Diagonal Blue/Silver Corner Ticks around the Magnetic Ring
+            ctx.strokeStyle = '#0055ff';
+            ctx.lineWidth = 8;
+            [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([dx, dy]) => {
+                ctx.beginPath();
+                ctx.moveTo(cx + dx * 145, cy + dy * 145);
+                ctx.lineTo(cx + dx * 182, cy + dy * 182);
+                ctx.stroke();
+            });
+
+            // Bottom Horizontal Blue Accent Bar
+            ctx.fillStyle = '#1e293b';
+            ctx.beginPath();
+            ctx.roundRect(146, 815, 220, 22, 10);
+            ctx.fill();
+            ctx.fillStyle = '#0055ff';
+            ctx.beginPath();
+            ctx.roundRect(152, 819, 170, 14, 7);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(326, 819, 32, 14);
+
+            // Vertical REDMAGIC branding on bottom-left
+            ctx.save();
+            ctx.translate(62, 855);
+            ctx.rotate(-Math.PI / 2);
+            ctx.fillStyle = '#64748b';
+            ctx.font = '800 24px Inter, sans-serif';
+            ctx.fillText('REDMAGIC', 0, 0);
+            ctx.restore();
+
+            return new THREE.CanvasTexture(c);
+        }
+
+        // Dynamic Front Screen Texture for RedMagic 11S Pro (Live AnTuTu V11)
+        const screenCanvas = document.createElement('canvas');
+        screenCanvas.width = 512; screenCanvas.height = 1024;
+        const screenCtx = screenCanvas.getContext('2d');
+        const screenTexture = new THREE.CanvasTexture(screenCanvas);
+
+        function updatePhoneScreenCanvas() {
+            const ctx = screenCtx;
+            ctx.fillStyle = '#070a12';
+            ctx.fillRect(0, 0, 512, 1024);
+
+            // Top RedMagic Game Space Header
+            ctx.fillStyle = '#ff1e42';
+            ctx.fillRect(0, 0, 512, 72);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '800 26px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('ANTUTU BENCHMARK V11', 256, 46);
+
+            // Device title
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = '700 22px Inter, sans-serif';
+            ctx.fillText('REDMAGIC 11S PRO • 8 ELITE GEN 5', 256, 130);
+
+            // Giant Score Counter
+            ctx.fillStyle = state.tCpu < 42 ? '#00f0ff' : (state.tCpu < 48 ? '#fbbf24' : '#ff1e42');
+            ctx.font = '800 76px JetBrains Mono, monospace';
+            ctx.fillText(state.antutuScore.toLocaleString('ru-RU'), 256, 250);
+
+            // Sub-scores breakdown
+            ctx.fillStyle = '#111827';
+            ctx.fillRect(36, 300, 440, 340);
+            ctx.strokeStyle = 'rgba(0, 240, 255, 0.35)';
+            ctx.lineWidth = 3;
+            ctx.strokeRect(36, 300, 440, 340);
+
+            ctx.textAlign = 'left';
+            ctx.font = '700 24px JetBrains Mono, monospace';
+            ctx.fillStyle = '#e2e8f0';
+            ctx.fillText(`Чacтoта CPU:  ${state.cpuGhz.toFixed(2)} ГГц`, 64, 365);
+            ctx.fillText(`Темп. чипа:   +${state.tCpu.toFixed(1)} °C`, 64, 430);
+            ctx.fillText(`Термобаза RM: ${state.tCold.toFixed(1)} °C`, 64, 495);
+            ctx.fillText(`Кулер 8 Pro:  ${Math.round(state.fanRpm)} RPM`, 64, 560);
+
+            const statusText = state.tCpu <= 40 ? 'СТАТУС: ЛЕДЯНОЙ БУСТ (+150К)' : (state.tCpu <= 47 ? 'СТАТУС: СТАБИЛЬНО' : 'ВНИМАНИЕ: ТРОТТЛИНГ!');
+            ctx.fillStyle = state.tCpu <= 40 ? '#10b981' : '#f43f5e';
+            ctx.font = '800 22px Inter, sans-serif';
+            ctx.fillText(statusText, 64, 615);
+
+            screenTexture.needsUpdate = true;
+        }
+
+        // Dynamic Cold Plate Frost & Condensation Texture
+        const coldCanvas = document.createElement('canvas');
+        coldCanvas.width = 512; coldCanvas.height = 512;
+        const coldCtx = coldCanvas.getContext('2d');
+        const coldTexture = new THREE.CanvasTexture(coldCanvas);
+
+        function updateColdPlateTexture() {
+            const ctx = coldCtx;
+            ctx.fillStyle = '#181c24';
+            ctx.fillRect(0, 0, 512, 512);
+
+            // Subtle magnetic ring outline on silicone pad
+            ctx.strokeStyle = '#262d3b';
+            ctx.lineWidth = 32;
+            ctx.beginPath();
+            ctx.arc(256, 256, 175, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Condensation water droplets when 0 < tCold < 14
+            if (state.tCold > 0 && state.tCold < 14) {
+                const alpha = ((14 - state.tCold) / 14) * 0.55;
+                ctx.fillStyle = `rgba(170, 235, 255, ${alpha})`;
+                for (let i = 0; i < 85; i++) {
+                    const x = 50 + ((i * 79) % 412);
+                    const y = 50 + ((i * 131) % 412);
+                    ctx.beginPath();
+                    ctx.arc(x, y, 3 + (i % 4), 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+
+            // White-cyan frost layer when tCold <= 0
+            if (state.iceMm > 0.02) {
+                const a = Math.min(0.94, state.iceMm / 1.8);
+                const grad = ctx.createRadialGradient(256, 256, 20, 256, 256, 245);
+                grad.addColorStop(0, `rgba(230, 252, 255, ${a})`);
+                grad.addColorStop(0.7, `rgba(140, 235, 255, ${a * 0.85})`);
+                grad.addColorStop(1, `rgba(0, 210, 255, ${a * 0.4})`);
+                ctx.fillStyle = grad;
+                ctx.fillRect(16, 16, 480, 480);
+            }
+            coldTexture.needsUpdate = true;
+        }
+
+        // ============================================================================
+        // 4. THREE.JS SCENE & ACCURATE 3D GEOMETRY BUILDER
+        // ============================================================================
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x05070b);
+        scene.fog = new THREE.FogExp2(0x05070b, 0.022);
+
+        const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.set(5.2, 2.8, 6.6);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.2;
+        container.appendChild(renderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.06;
+        controls.maxDistance = 20;
+        controls.minDistance = 2.8;
+        controls.target.set(0, 0, 0);
+
+        // Studio Lights
+        scene.add(new THREE.AmbientLight(0xe2e8f0, 0.85));
+        const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.45);
+        dirLight1.position.set(6, 9, 8);
+        scene.add(dirLight1);
+
+        const dirLight2 = new THREE.DirectionalLight(0x93c5fd, 0.75);
+        dirLight2.position.set(-7, -4, -6);
+        scene.add(dirLight2);
+
+        // Floor Grid
+        const grid = new THREE.GridHelper(24, 24, 0xff1e42, 0x1e293b);
+        grid.position.y = -4.2;
+        grid.material.transparent = true;
+        grid.material.opacity = 0.3;
+        scene.add(grid);
+
+        // Helper to create Rounded Square (Squircle) Shape with optional circular center hole
+        function createSquircleShape(size, radius, holeRadius = 0) {
+            const s = size / 2;
+            const r = radius;
+            const shape = new THREE.Shape();
+            shape.moveTo(-s + r, -s);
+            shape.lineTo(s - r, -s);
+            shape.quadraticCurveTo(s, -s, s, -s + r);
+            shape.lineTo(s, s - r);
+            shape.quadraticCurveTo(s, s, s - r, s);
+            shape.lineTo(-s + r, s);
+            shape.quadraticCurveTo(-s, s, -s, s - r);
+            shape.lineTo(-s, -s + r);
+            shape.quadraticCurveTo(-s, -s, -s + r, -s);
+
+            if (holeRadius > 0) {
+                const hole = new THREE.Path();
+                hole.absarc(0, 0, holeRadius, 0, Math.PI * 2, false);
+                shape.holes.push(hole);
+            }
+            return shape;
+        }
+
+        const rootGroup = new THREE.Group();
+        scene.add(rootGroup);
+
+        // Track 6 Disassembly Layer Groups + Z positions
+        const layerGroups = [];
+        const baseZ = [0.65, 0.56, 0.34, 0.0, -0.52, -0.72];
+        const explodeOffsetZ = [3.6, 2.2, 1.15, 0.0, -1.5, -2.8];
+        const interactiveMeshes = [];
+
+        function registerMesh(mesh, layerIdx, thermalRole) {
+            mesh.userData.layerIdx = layerIdx;
+            mesh.userData.thermalRole = thermalRole;
+            mesh.userData.origMat = mesh.material;
+            interactiveMeshes.push(mesh);
+        }
+
+        // Shared Materials
+        const texCarbon = createCarbonTexture();
+        const texRainbow = createRainbowTexture();
+        const texSideCooler = createSideCoolerLabelTexture();
+        const texHubLogo = createRedMagicHubLogoTexture();
+
+        const matCarbon = new THREE.MeshStandardMaterial({
+            map: texCarbon,
+            roughness: 0.32,
+            metalness: 0.45
+        });
+        const matBlackMetal = new THREE.MeshStandardMaterial({
+            color: 0x161922,
+            roughness: 0.32,
+            metalness: 0.78
+        });
+        const matSilverMetal = new THREE.MeshStandardMaterial({
+            color: 0xb8c2ce,
+            roughness: 0.25,
+            metalness: 0.85
+        });
+        const matRainbow = new THREE.MeshStandardMaterial({
+            map: texRainbow,
+            emissiveMap: texRainbow,
+            emissive: 0xffffff,
+            emissiveIntensity: 1.35,
+            roughness: 0.2
+        });
+
+        // -------------------------------------------------------------------------
+        // LAYER 0: Съёмная клипса (Cryo Cooler 8 Pro Clip - Photo #3)
+        // -------------------------------------------------------------------------
+        const layer0Clip = new THREE.Group();
+        // Central metallic strap across the cooler with < (o) > markings
+        const strapGeo = new THREE.BoxGeometry(2.96, 0.62, 0.08);
+        const strapMesh = new THREE.Mesh(strapGeo, matSilverMetal);
+        strapMesh.position.z = 0.25;
+        registerMesh(strapMesh, 0, 'ambient');
+        layer0Clip.add(strapMesh);
+
+        // Center circular screw boss on the strap
+        const bossGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.12, 24);
+        bossGeo.rotateX(Math.PI / 2);
+        const bossMesh = new THREE.Mesh(bossGeo, matBlackMetal);
+        bossMesh.position.z = 0.27;
+        registerMesh(bossMesh, 0, 'ambient');
+        layer0Clip.add(bossMesh);
+
+        // Top & Bottom C-shaped wireframe spring arches + silicone phone grips
+        [1, -1].forEach((dirY) => {
+            // Curved wireframe arch
+            const archGeo = new THREE.TorusGeometry(1.18, 0.055, 12, 32, Math.PI);
+            const arch = new THREE.Mesh(archGeo, matBlackMetal);
+            arch.position.set(0, dirY * 0.3, 0.22);
+            if (dirY === -1) arch.rotation.z = Math.PI;
+            registerMesh(arch, 0, 'ambient');
+            layer0Clip.add(arch);
+
+            // Top/bottom rectangular buckle clasp reaching backward to grip phone
+            const buckleGeo = new THREE.BoxGeometry(0.95, 0.65, 1.35);
+            const buckle = new THREE.Mesh(buckleGeo, matBlackMetal);
+            buckle.position.set(0, dirY * 1.68, -0.35);
+            registerMesh(buckle, 0, 'ambient');
+            layer0Clip.add(buckle);
+
+            // Grey angled silicone grip pad inside clasp
+            const padGeo = new THREE.BoxGeometry(0.82, 0.35, 0.9);
+            const matSilicone = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.7 });
+            const gripPad = new THREE.Mesh(padGeo, matSilicone);
+            gripPad.position.set(0, dirY * 1.32, -0.35);
+            registerMesh(gripPad, 0, 'ambient');
+            layer0Clip.add(gripPad);
+        });
+        layer0Clip.visible = state.clipAttached;
+        rootGroup.add(layer0Clip);
+        layerGroups.push(layer0Clip);
+
+        // -------------------------------------------------------------------------
+        // LAYER 1: Карбоновый скруглённый квадрат + Сотовая сетка + Логотип (Photo #4)
+        // -------------------------------------------------------------------------
+        const layer1Front = new THREE.Group();
+        const frontSquircleShape = createSquircleShape(2.76, 0.62, 1.12);
+        const frontBezelGeo = new THREE.ExtrudeGeometry(frontSquircleShape, {
+            depth: 0.14,
+            bevelEnabled: true,
+            bevelThickness: 0.04,
+            bevelSize: 0.04,
+            bevelSegments: 3
+        });
+        // Normalize UVs for carbon texture
+        const pos = frontBezelGeo.attributes.position;
+        const uvs = frontBezelGeo.attributes.uv;
+        for (let i = 0; i < pos.count; i++) {
+            uvs.setXY(i, (pos.getX(i) + 1.4) / 2.8, (pos.getY(i) + 1.4) / 2.8);
+        }
+        const frontBezelMesh = new THREE.Mesh(frontBezelGeo, matCarbon);
+        registerMesh(frontBezelMesh, 1, 'ambient');
+        layer1Front.add(frontBezelMesh);
+
+        // Black Hexagonal Honeycomb Mesh Grille inside the circular opening
+        const hexGroup = new THREE.Group();
+        const hexRingGeo = new THREE.RingGeometry(0.11, 0.135, 6);
+        const matHex = new THREE.MeshStandardMaterial({ color: 0x111318, metalness: 0.7, roughness: 0.3, side: THREE.DoubleSide });
+        for (let gx = -4; gx <= 4; gx++) {
+            for (let gy = -4; gy <= 4; gy++) {
+                const hx = gx * 0.21 + (gy % 2 !== 0 ? 0.105 : 0);
+                const hy = gy * 0.185;
+                const d = Math.hypot(hx, hy);
+                if (d > 0.32 && d < 0.96) {
+                    const hexCell = new THREE.Mesh(hexRingGeo, matHex);
+                    hexCell.position.set(hx, hy, 0.15);
+                    registerMesh(hexCell, 1, 'ambient');
+                    hexGroup.add(hexCell);
+                }
+            }
+        }
+        layer1Front.add(hexGroup);
+
+        // Central Glossy Black Hub Medallion with White RedMagic Emblem
+        const hubGeo = new THREE.CylinderGeometry(0.38, 0.40, 0.12, 32);
+        hubGeo.rotateX(Math.PI / 2);
+        const matHub = [
+            matSilverMetal,
+            new THREE.MeshStandardMaterial({ map: texHubLogo, roughness: 0.15, metalness: 0.2 }),
+            matBlackMetal
+        ];
+        const centerHub = new THREE.Mesh(hubGeo, matHub);
+        centerHub.position.z = 0.15;
+        registerMesh(centerHub, 1, 'ambient');
+        layer1Front.add(centerHub);
+
+        rootGroup.add(layer1Front);
+        layerGroups.push(layer1Front);
+
+        // -------------------------------------------------------------------------
+        // LAYER 2: Радужное RGB-кольцо + 7-лопастная турбина (Photo #2 & #4)
+        // -------------------------------------------------------------------------
+        const layer2Fan = new THREE.Group();
+
+        // Outer Rainbow RGB Diffuser Ring (visible from front and through side acrylic window)
+        const rgbTubeGeo = new THREE.CylinderGeometry(1.18, 1.18, 0.24, 48, 1, true);
+        rgbTubeGeo.rotateX(Math.PI / 2);
+        const rgbTubeMesh = new THREE.Mesh(rgbTubeGeo, matRainbow);
+        registerMesh(rgbTubeMesh, 2, 'fan');
+        layer2Fan.add(rgbTubeMesh);
+
+        const rgbFrontTorusGeo = new THREE.TorusGeometry(1.06, 0.095, 16, 48);
+        const rgbFrontTorus = new THREE.Mesh(rgbFrontTorusGeo, matRainbow);
+        rgbFrontTorus.position.z = 0.08;
+        registerMesh(rgbFrontTorus, 2, 'fan');
+        layer2Fan.add(rgbFrontTorus);
+
+        // 7-Blade Translucent Rotor
+        const fanRotor = new THREE.Group();
+        const rotorCoreGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.26, 24);
+        rotorCoreGeo.rotateX(Math.PI / 2);
+        const rotorCore = new THREE.Mesh(rotorCoreGeo, matBlackMetal);
+        registerMesh(rotorCore, 2, 'fan');
+        fanRotor.add(rotorCore);
+
+        const bladeGeo = new THREE.BoxGeometry(0.64, 0.24, 0.035);
+        const matBlade = new THREE.MeshStandardMaterial({
+            color: 0xcbd5e1,
+            transparent: true,
+            opacity: 0.82,
+            roughness: 0.2
+        });
+        for (let i = 0; i < 7; i++) {
+            const piv = new THREE.Group();
+            piv.rotation.z = (i / 7) * Math.PI * 2;
+            const blade = new THREE.Mesh(bladeGeo, matBlade);
+            blade.position.set(0.60, 0, 0);
+            blade.rotation.x = 0.55;
+            registerMesh(blade, 2, 'fan');
+            piv.add(blade);
+            fanRotor.add(piv);
+        }
+        layer2Fan.add(fanRotor);
+
+        rootGroup.add(layer2Fan);
+        layerGroups.push(layer2Fan);
+
+        // -------------------------------------------------------------------------
+        // LAYER 3: Сквозной радиатор + Карбоновые боковины COOLER + Порт Type-C (Photo #1 & #2)
+        // -------------------------------------------------------------------------
+        const layer3Heatsink = new THREE.Group();
+
+        // Outer squircle structural cage
+        const midCageShape = createSquircleShape(2.74, 0.60, 1.22);
+        const midCageGeo = new THREE.ExtrudeGeometry(midCageShape, { depth: 0.66, bevelEnabled: false });
+        midCageGeo.translate(0, 0, -0.33);
+        const midCageMesh = new THREE.Mesh(midCageGeo, matBlackMetal);
+        registerMesh(midCageMesh, 3, 'hot');
+        layer3Heatsink.add(midCageMesh);
+
+        // 23 Vertical Black/Metallic Cooling Fins inside the through-duct
+        const finGeo = new THREE.BoxGeometry(0.035, 2.58, 0.62);
+        const matFin = new THREE.MeshStandardMaterial({ color: 0x262c3a, metalness: 0.88, roughness: 0.25 });
+        for (let i = -11; i <= 11; i++) {
+            const fin = new THREE.Mesh(finGeo, matFin);
+            fin.position.set(i * 0.105, 0, 0);
+            registerMesh(fin, 3, 'hot');
+            layer3Heatsink.add(fin);
+        }
+
+        // Left & Right Side Carbon Inlays with "COOLER / DESIGNED BY REDMAGIC" (Photo #2)
+        const sideInlayGeo = new THREE.BoxGeometry(0.06, 1.55, 0.42);
+        const matSideInlay = new THREE.MeshStandardMaterial({ map: texSideCooler, roughness: 0.3 });
+        [-1.36, 1.36].forEach((xSide) => {
+            const inlay = new THREE.Mesh(sideInlayGeo, matSideInlay);
+            inlay.position.set(xSide, 0, 0.02);
+            registerMesh(inlay, 3, 'hot');
+            layer3Heatsink.add(inlay);
+        });
+
+        // Top & Bottom Exhaust Grilles with Diagonal X-Struts, Rainbow Strip & Recessed Type-C Port (Photo #1)
+        [1, -1].forEach((dirY) => {
+            const yEdge = dirY * 1.36;
+            // Rainbow RGB Strip along top/bottom exhaust edge with REDMAGIC embossing
+            const stripGeo = new THREE.BoxGeometry(2.1, 0.06, 0.12);
+            const strip = new THREE.Mesh(stripGeo, matRainbow);
+            strip.position.set(0, yEdge, 0.24);
+            registerMesh(strip, 3, 'hot');
+            layer3Heatsink.add(strip);
+
+            // Diagonal X-shaped structural struts across the finned exhaust opening
+            [-0.65, 0.65].forEach((xStrut) => {
+                const strutGeo = new THREE.BoxGeometry(0.06, 0.06, 0.58);
+                const s1 = new THREE.Mesh(strutGeo, matBlackMetal);
+                s1.position.set(xStrut, yEdge, -0.02);
+                s1.rotation.y = 0.45;
+                registerMesh(s1, 3, 'hot');
+                layer3Heatsink.add(s1);
+
+                const s2 = new THREE.Mesh(strutGeo, matBlackMetal);
+                s2.position.set(xStrut, yEdge, -0.02);
+                s2.rotation.y = -0.45;
+                registerMesh(s2, 3, 'hot');
+                layer3Heatsink.add(s2);
+            });
+        });
+
+        // Recessed USB Type-C Port Housing on Top/Bottom Exhaust (Photo #1)
+        const portBezelGeo = new THREE.BoxGeometry(0.46, 0.12, 0.22);
+        const portBezel = new THREE.Mesh(portBezelGeo, matSilverMetal);
+        portBezel.position.set(0, -1.36, 0.10);
+        registerMesh(portBezel, 3, 'hot');
+        layer3Heatsink.add(portBezel);
+
+        const portHoleGeo = new THREE.BoxGeometry(0.34, 0.14, 0.12);
+        const matPortInside = new THREE.MeshStandardMaterial({ color: 0xff1e42, roughness: 0.3 });
+        const portHole = new THREE.Mesh(portHoleGeo, matPortInside);
+        portHole.position.set(0, -1.37, 0.10);
+        registerMesh(portHole, 3, 'hot');
+        layer3Heatsink.add(portHole);
+
+        rootGroup.add(layer3Heatsink);
+        layerGroups.push(layer3Heatsink);
+
+        // -------------------------------------------------------------------------
+        // LAYER 4: Элемент Пельтье (36W TEC 40×40mm Semiconductor Module)
+        // -------------------------------------------------------------------------
+        const layer4Tec = new THREE.Group();
+        const matCeramic = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3, metalness: 0.1 });
+        const tecSlabGeo = new THREE.BoxGeometry(1.78, 1.78, 0.055);
+
+        const tecHotSide = new THREE.Mesh(tecSlabGeo, matCeramic);
+        tecHotSide.position.z = 0.06;
+        registerMesh(tecHotSide, 4, 'hot');
+        layer4Tec.add(tecHotSide);
+
+        const tecColdSide = new THREE.Mesh(tecSlabGeo, matCeramic);
+        tecColdSide.position.z = -0.06;
+        registerMesh(tecColdSide, 4, 'cold');
+        layer4Tec.add(tecColdSide);
+
+        const tecPelletsGeo = new THREE.BoxGeometry(1.66, 1.66, 0.07);
+        const tecPellets = new THREE.Mesh(tecPelletsGeo, new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.9, roughness: 0.25 }));
+        registerMesh(tecPellets, 4, 'cold');
+        layer4Tec.add(tecPellets);
+
+        rootGroup.add(layer4Tec);
+        layerGroups.push(layer4Tec);
+
+        // -------------------------------------------------------------------------
+        // LAYER 5: Магнитная контактная база + 3D Кристаллы льда
+        // -------------------------------------------------------------------------
+        const layer5Cold = new THREE.Group();
+        const backSquircleShape = createSquircleShape(2.62, 0.56, 0);
+        const backPlateGeo = new THREE.ExtrudeGeometry(backSquircleShape, { depth: 0.14, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.03 });
+        const posB = backPlateGeo.attributes.position;
+        const uvB = backPlateGeo.attributes.uv;
+        for (let i = 0; i < posB.count; i++) {
+            uvB.setXY(i, (posB.getX(i) + 1.35) / 2.7, (posB.getY(i) + 1.35) / 2.7);
+        }
+        const matColdSurface = new THREE.MeshStandardMaterial({
+            map: coldTexture,
+            roughness: 0.35,
+            metalness: 0.15
+        });
+        const coldPlateMesh = new THREE.Mesh(backPlateGeo, matColdSurface);
+        coldPlateMesh.position.z = -0.07;
+        registerMesh(coldPlateMesh, 5, 'cold');
+        layer5Cold.add(coldPlateMesh);
+
+        // 3D Ice Crystals Group growing when T_cold < 0°C
+        const iceGroup = new THREE.Group();
+        const matIce = new THREE.MeshPhysicalMaterial({
+            color: 0xdff9ff,
+            emissive: 0x00b4ff,
+            emissiveIntensity: 0.3,
+            transparent: true,
+            opacity: 0.85,
+            roughness: 0.08,
+            transmission: 0.65
+        });
+        const crystalGeo = new THREE.OctahedronGeometry(0.13, 0);
+        for (let i = 0; i < 45; i++) {
+            const cr = new THREE.Mesh(crystalGeo, matIce);
+            const rx = ((i * 61) % 200 - 100) / 100 * 1.05;
+            const ry = ((i * 103) % 200 - 100) / 100 * 1.05;
+            cr.position.set(rx, ry, -0.10);
+            cr.rotation.set(i * 0.5, i * 1.1, i * 0.8);
+            const sc = 0.55 + (i % 4) * 0.25;
+            cr.scale.set(sc, sc, sc * 0.65);
+            iceGroup.add(cr);
+        }
+        layer5Cold.add(iceGroup);
+
+        rootGroup.add(layer5Cold);
+        layerGroups.push(layer5Cold);
+
+        // -------------------------------------------------------------------------
+        // ATTACHABLE SMARTPHONE: RedMagic 11S Pro (Silver Deuterium - Photo #5)
+        // -------------------------------------------------------------------------
+        const phoneGroup = new THREE.Group();
+        const tex11SBack = create11SProBackTexture();
+        const phoneGeo = new THREE.BoxGeometry(3.65, 7.55, 0.38);
+        const matPhoneFaces = [
+            matSilverMetal, // Right frame
+            matSilverMetal, // Left frame
+            matSilverMetal, // Top frame
+            matSilverMetal, // Bottom frame
+            new THREE.MeshStandardMaterial({ map: tex11SBack, metalness: 0.65, roughness: 0.25 }), // Backplate facing cooler (+Z)
+            new THREE.MeshBasicMaterial({ map: screenTexture }) // Front OLED Screen (-Z)
+        ];
+        const phoneMesh = new THREE.Mesh(phoneGeo, matPhoneFaces);
+        registerMesh(phoneMesh, 5, 'cpu');
+        phoneGroup.add(phoneMesh);
+
+        // 3D Camera Lenses on Top-Left of 11S Pro Backplate (2x2 main lenses + 5th sensor below)
+        const lensCylGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.06, 24);
+        lensCylGeo.rotateX(Math.PI / 2);
+        const lensCoords = [
+            [-1.18, 3.22, true],  // Top-left lens with white ring flash
+            [-0.48, 3.22, false], // Top-right lens
+            [-1.18, 2.52, false], // Mid-left lens
+            [-0.48, 2.52, false], // Mid-right lens
+            [-1.18, 1.85, false]  // 5th bottom sensor
+        ];
+        lensCoords.forEach(([lx, ly, hasWhiteRing]) => {
+            const lens = new THREE.Mesh(lensCylGeo, matBlackMetal);
+            lens.position.set(lx, ly, 0.21);
+            phoneGroup.add(lens);
+            if (hasWhiteRing) {
+                const ringGeo = new THREE.RingGeometry(0.18, 0.24, 24);
+                const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xfef08a, side: THREE.DoubleSide }));
+                ring.position.set(lx, ly, 0.245);
+                phoneGroup.add(ring);
+            }
+        });
+
+        // Red Shoulder Triggers & Red Game Space Slider on Phone Side Frame
+        const triggerGeo = new THREE.BoxGeometry(0.05, 0.55, 0.16);
+        const matRedTrigger = new THREE.MeshStandardMaterial({ color: 0xff1e42, emissive: 0xff1e42, emissiveIntensity: 0.4 });
+        [2.2, -2.2].forEach((ty) => {
+            const trig = new THREE.Mesh(triggerGeo, matRedTrigger);
+            trig.position.set(-1.84, ty, 0);
+            phoneGroup.add(trig);
+        });
+
+        phoneGroup.position.set(0, 0, -0.98);
+        phoneGroup.visible = state.phoneAttached;
+        rootGroup.add(phoneGroup);
+
+        // ============================================================================
+        // 5. 3D AIRFLOW PARTICLES & FLIR THERMAL VISION MATERIALS
+        // ============================================================================
+        const P_COUNT = 280;
+        const pGeo = new THREE.BufferGeometry();
+        const pPos = new Float32Array(P_COUNT * 3);
+        const pCol = new Float32Array(P_COUNT * 3);
+        const pMeta = [];
+
+        for (let i = 0; i < P_COUNT; i++) {
+            pMeta.push({
+                angle: Math.random() * Math.PI * 2,
+                radius: 0.2 + Math.random() * 0.78,
+                phase: Math.random(),
+                dirY: Math.random() > 0.5 ? 1 : -1,
+                speed: 0.75 + Math.random() * 0.5,
+                isStorm: i >= 210,
+                sx: (Math.random() - 0.5) * 6,
+                sy: (Math.random() - 0.5) * 6,
+                sz: (Math.random() - 0.5) * 5
+            });
+        }
+        pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+        pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
+
+        const pMat = new THREE.PointsMaterial({
+            size: 0.12,
+            vertexColors: true,
+            transparent: true,
+            opacity: 0.86,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+        const airflowSystem = new THREE.Points(pGeo, pMat);
+        scene.add(airflowSystem);
+
+        function tempToFlirColor(tempC, outColor) {
+            const t = Math.max(0, Math.min(1, (tempC + 25) / 100));
+            if (t < 0.25) {
+                const k = t / 0.25;
+                outColor.setRGB(0.12 * (1 - k), 0.2 * k, 0.4 + 0.6 * k);
+            } else if (t < 0.45) {
+                const k = (t - 0.25) / 0.2;
+                outColor.setRGB(0, 0.2 + 0.8 * k, 1.0);
+            } else if (t < 0.65) {
+                const k = (t - 0.45) / 0.2;
+                outColor.setRGB(k, 1.0, 1.0 - k);
+            } else if (t < 0.85) {
+                const k = (t - 0.65) / 0.2;
+                outColor.setRGB(1.0, 1.0 - 0.75 * k, 0);
+            } else {
+                const k = (t - 0.85) / 0.15;
+                outColor.setRGB(1.0, 0.25 + 0.75 * k, k);
+            }
+        }
+
+        const scratchColor = new THREE.Color();
+        const flirMatMap = {
+            cold: new THREE.MeshBasicMaterial({ color: 0x00f0ff }),
+            hot: new THREE.MeshBasicMaterial({ color: 0xffaa00 }),
+            fan: new THREE.MeshBasicMaterial({ color: 0x00ff88 }),
+            ambient: new THREE.MeshBasicMaterial({ color: 0x3b82f6 }),
+            cpu: new THREE.MeshBasicMaterial({ color: 0xff3300 })
+        };
+
+        function updateAirflowAndMaterials(dt) {
+            // Animate rainbow RGB texture shift
+            texRainbow.offset.x = (texRainbow.offset.x + dt * 0.35) % 1.0;
+            matRainbow.emissiveIntensity = state.powerWatts > 0 ? 1.35 : 0.12;
+
+            // Ice crystals visibility
+            if (state.iceMm > 0.03) {
+                iceGroup.visible = true;
+                iceGroup.scale.set(1, 1, Math.min(1.6, state.iceMm * 0.75));
+            } else {
+                iceGroup.visible = false;
+            }
+
+            // FLIR Thermal Camera updates
+            if (state.flirMode) {
+                tempToFlirColor(state.tCold, flirMatMap.cold.color);
+                tempToFlirColor(state.tHot, flirMatMap.hot.color);
+                tempToFlirColor(state.tAir + (state.tHot - state.tAir) * 0.25, flirMatMap.fan.color);
+                tempToFlirColor(state.tAir, flirMatMap.ambient.color);
+                tempToFlirColor(state.tCpu, flirMatMap.cpu.color);
+            }
+
+            // Airflow Particles
+            airflowSystem.visible = state.showAirflow;
+            if (!state.showAirflow) return;
+
+            const posAttr = pGeo.attributes.position;
+            const colAttr = pGeo.attributes.color;
+            const rpmFactor = Math.max(0.06, state.fanRpm / 6500);
+            const zFront = layerGroups[1].position.z;
+            const zHeatsink = layerGroups[3].position.z;
+
+            for (let i = 0; i < P_COUNT; i++) {
+                const p = pMeta[i];
+                if (p.isStorm) {
+                    if (!state.hotStorm && state.tAir < 36) {
+                        posAttr.setXYZ(i, 999, 999, 999);
+                        continue;
+                    }
+                    p.sx += dt * (state.hotStorm ? 9.0 : 3.5) * p.speed;
+                    if (p.sx > 3.5) p.sx = -3.5;
+                    posAttr.setXYZ(i, p.sx, p.sy, p.sz);
+                    tempToFlirColor(state.tAir, scratchColor);
+                    colAttr.setXYZ(i, scratchColor.r, scratchColor.g, scratchColor.b);
+                    continue;
+                }
+
+                p.phase = (p.phase + dt * (0.4 + rpmFactor * 1.45) * p.speed) % 1.0;
+                let x, y, z, pTemp;
+                if (p.phase < 0.48) {
+                    const k = p.phase / 0.48;
+                    const a = p.angle + k * 2.2 * rpmFactor;
+                    x = Math.cos(a) * p.radius;
+                    y = Math.sin(a) * p.radius;
+                    z = (zFront + 1.5) * (1 - k) + zHeatsink * k;
+                    pTemp = state.tAir;
+                } else {
+                    const k = (p.phase - 0.48) / 0.52;
+                    x = Math.cos(p.angle) * p.radius * 0.9;
+                    y = p.dirY * (0.2 + k * 2.4);
+                    z = zHeatsink + Math.sin(p.angle) * 0.15;
+                    pTemp = state.tAir + (state.tHot - state.tAir) * Math.min(1, k * 1.3);
+                }
+                posAttr.setXYZ(i, x, y, z);
+                tempToFlirColor(pTemp, scratchColor);
+                colAttr.setXYZ(i, scratchColor.r, scratchColor.g, scratchColor.b);
+            }
+            posAttr.needsUpdate = true;
+            colAttr.needsUpdate = true;
+        }
+
+        // ============================================================================
+        // 6. INTERACTIVE UI EVENT LISTENERS & CAMERA PRESETS
+        // ============================================================================
+        const selectionBox = new THREE.BoxHelper(layerGroups[1], 0x00f0ff);
+        selectionBox.visible = false;
+        scene.add(selectionBox);
+
+        function inspectLayer(idx) {
+            state.selectedLayer = idx;
+            const card = document.getElementById('part-card');
+            document.querySelectorAll('.layer-btn').forEach((b) => {
+                const match = parseInt(b.getAttribute('data-layer'), 10) === idx;
+                b.classList.toggle('cyber-border-cyan', match);
+            });
+
+            if (idx === null || idx === undefined) {
+                card.classList.add('hidden');
+                selectionBox.visible = false;
+                return;
+            }
+            if (idx === 0 && !state.clipAttached) {
+                toggleClip(true);
+            }
+            const info = LAYER_INFO[idx];
+            document.getElementById('part-badge').textContent = info.badge;
+            document.getElementById('part-name').textContent = info.name;
+            document.getElementById('part-desc').textContent = info.desc;
+            const t = info.getTemp(state);
+            document.getElementById('part-temp').textContent = (t > 0 ? '+' : '') + t.toFixed(1) + '°C';
+
+            selectionBox.setFromObject(layerGroups[idx]);
+            selectionBox.visible = true;
+            card.classList.remove('hidden');
+        }
+
+        document.getElementById('btn-close-part').addEventListener('click', () => inspectLayer(null));
+
+        // Raycasting on 3D Model Tap/Click
+        const raycaster = new THREE.Raycaster();
+        const pointer = new THREE.Vector2();
+        let pDown = { x: 0, y: 0, t: 0 };
+
+        renderer.domElement.addEventListener('pointerdown', (e) => {
+            pDown = { x: e.clientX, y: e.clientY, t: performance.now() };
+        });
+        renderer.domElement.addEventListener('pointerup', (e) => {
+            if (Math.hypot(e.clientX - pDown.x, e.clientY - pDown.y) < 10 && performance.now() - pDown.t < 320) {
+                pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+                pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+                raycaster.setFromCamera(pointer, camera);
+                const hits = raycaster.intersectObjects(interactiveMeshes, false);
+                for (let h of hits) {
+                    if (h.object.visible && h.object.parent && h.object.parent.visible !== false) {
+                        inspectLayer(h.object.userData.layerIdx);
+                        return;
+                    }
+                }
+                inspectLayer(null);
+            }
+        });
+
+        // Camera Presets
+        const camTargetGoal = new THREE.Vector3(0, 0, 0);
+        document.querySelectorAll('.cam-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const preset = btn.getAttribute('data-cam');
+                if (preset === 'front') {
+                    camera.position.set(0, 0.3, 6.8);
+                } else if (preset === 'side') {
+                    camera.position.set(6.5, 0.2, 0.5);
+                } else if (preset === 'port') {
+                    camera.position.set(0.2, -5.8, 2.2);
+                } else if (preset === 'back') {
+                    camera.position.set(2.2, 1.2, -6.8);
+                } else if (preset === 'screen') {
+                    if (!state.phoneAttached) togglePhone(true);
+                    camera.position.set(0, 0.2, -8.5);
+                }
+                controls.target.copy(camTargetGoal);
+                controls.update();
+            });
+        });
+
+        // Tabs & Drawer Collapse
+        document.querySelectorAll('.tab-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const target = btn.getAttribute('data-tab');
+                document.querySelectorAll('.tab-btn').forEach((b) => {
+                    b.classList.remove('bg-rose-600', 'text-white');
+                    b.classList.add('text-slate-300');
+                });
+                btn.classList.add('bg-rose-600', 'text-white');
+                btn.classList.remove('text-slate-300');
+                document.querySelectorAll('.tab-pane').forEach((p) => {
+                    p.classList.toggle('hidden', p.id !== target);
+                });
+                document.getElementById('drawer-body').classList.remove('hidden');
+                document.getElementById('btn-collapse-drawer').textContent = '▼';
+            });
+        });
+
+        document.getElementById('btn-collapse-drawer').addEventListener('click', (e) => {
+            const body = document.getElementById('drawer-body');
+            const hidden = body.classList.toggle('hidden');
+            e.currentTarget.textContent = hidden ? '▲' : '▼';
+        });
+
+        // Hide UI Toggle for Fullscreen 3D Inspection
+        document.getElementById('btn-hide-ui').addEventListener('click', () => {
+            state.uiHidden = !state.uiHidden;
+            document.getElementById('bottom-drawer').classList.toggle('translate-y-full', state.uiHidden);
+            document.getElementById('cam-bar').classList.toggle('hidden', state.uiHidden);
+            document.getElementById('hide-ui-label').textContent = state.uiHidden ? 'Показать UI' : 'Скрыть UI';
+        });
+
+        // Toggle RedMagic 11S Pro Phone
+        function togglePhone(on) {
+            state.phoneAttached = on;
+            phoneGroup.visible = on;
+            document.getElementById('phone-btn-label').textContent = on ? '11S Pro: ВКЛ' : '11S Pro: ВЫКЛ';
+            document.getElementById('btn-toggle-phone').classList.toggle('cyber-border-red', on);
+            if (on && state.phoneLoadWatts === 0) setLoadMode(18);
+            if (!on) setLoadMode(0);
+        }
+        document.getElementById('btn-toggle-phone').addEventListener('click', () => togglePhone(!state.phoneAttached));
+
+        // Toggle Removable Clip
+        function toggleClip(on) {
+            state.clipAttached = on;
+            layer0Clip.visible = on;
+            document.getElementById('clip-btn-label').textContent = on ? 'Клипса: ВКЛ' : 'Клипса: ВЫКЛ';
+            document.getElementById('btn-toggle-clip').classList.toggle('cyber-border-cyan', on);
+        }
+        document.getElementById('btn-toggle-clip').addEventListener('click', () => toggleClip(!state.clipAttached));
+
+        // Toggle FLIR Thermal Mode
+        document.getElementById('btn-toggle-flir').addEventListener('click', (e) => {
+            state.flirMode = !state.flirMode;
+            e.currentTarget.classList.toggle('cyber-border-red', state.flirMode);
+            document.getElementById('flir-legend').classList.toggle('hidden', !state.flirMode);
+            interactiveMeshes.forEach((m) => {
+                m.material = state.flirMode ? (flirMatMap[m.userData.thermalRole] || flirMatMap.ambient) : m.userData.origMat;
+            });
+        });
+
+        // Toggle Airflow Particles
+        document.getElementById('btn-toggle-airflow').addEventListener('click', (e) => {
+            state.showAirflow = !state.showAirflow;
+            e.currentTarget.classList.toggle('cyber-border-cyan', state.showAirflow);
+        });
+
+        // Power Supply Buttons
+        document.querySelectorAll('.pwr-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const w = parseInt(btn.getAttribute('data-pwr'), 10);
+                state.powerWatts = w;
+                document.getElementById('ui-watts-label').textContent = w === 36 ? '36 Вт (Родной RM)' : `${w} Вт`;
+                document.querySelectorAll('.pwr-btn').forEach((b) => {
+                    const active = parseInt(b.getAttribute('data-pwr'), 10) === w;
+                    b.className = active
+                        ? 'pwr-btn p-2 rounded-xl bg-rose-600/25 border border-rose-500 text-left transition cyber-border-red'
+                        : 'pwr-btn p-2 rounded-xl bg-white/5 border border-white/10 text-left transition';
+                });
+            });
+        });
+
+        // Cooling Mode Buttons
+        document.querySelectorAll('.mode-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const m = btn.getAttribute('data-mode');
+                state.mode = m;
+                const names = { balance: 'Balance (4200 RPM)', rise: 'Rise (5400 RPM)', diablo: 'Diablo (6500 RPM)' };
+                document.getElementById('ui-mode-label').textContent = names[m];
+                document.querySelectorAll('.mode-btn').forEach((b) => {
+                    const active = b.getAttribute('data-mode') === m;
+                    b.className = active
+                        ? 'mode-btn py-1.5 px-2 rounded-xl bg-cyan-500/20 border border-cyan-400 text-[11px] font-bold text-white'
+                        : 'mode-btn py-1.5 px-2 rounded-xl bg-white/5 border border-white/10 text-[11px] font-semibold text-slate-300';
+                });
+            });
+        });
+
+        // Exploded View Slider & Layer Buttons
+        const sliderExplode = document.getElementById('slider-explode');
+        function setExplodePercent(pct) {
+            state.targetExplode = pct / 100.0;
+            sliderExplode.value = pct;
+            document.getElementById('explode-val').textContent = `${Math.round(pct)}%`;
+        }
+        sliderExplode.addEventListener('input', (e) => setExplodePercent(parseFloat(e.target.value)));
+        document.getElementById('btn-exp-0').addEventListener('click', () => setExplodePercent(0));
+        document.getElementById('btn-exp-100').addEventListener('click', () => {
+            toggleClip(true);
+            setExplodePercent(100);
+        });
+        document.querySelectorAll('.layer-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const idx = parseInt(btn.getAttribute('data-layer'), 10);
+                if (state.targetExplode < 0.5) setExplodePercent(80);
+                inspectLayer(idx);
+            });
+        });
+
+        // Ambient Temperature & Hot Air Storm
+        const sliderAmbient = document.getElementById('slider-ambient');
+        sliderAmbient.addEventListener('input', (e) => {
+            state.tAir = parseFloat(e.target.value);
+            document.getElementById('ambient-val').textContent = (state.tAir > 0 ? '+' : '') + state.tAir.toFixed(0) + '°C';
+        });
+
+        document.getElementById('btn-hot-storm').addEventListener('click', () => {
+            state.hotStorm = !state.hotStorm;
+            const badge = document.getElementById('storm-badge');
+            if (state.hotStorm) {
+                state.tAir = Math.max(state.tAir, 60);
+                sliderAmbient.value = state.tAir;
+                document.getElementById('ambient-val').textContent = `+${state.tAir.toFixed(0)}°C`;
+                badge.textContent = 'АКТИВЕН 🔥';
+                badge.className = 'font-mono-tech text-[10px] px-1.5 py-0.5 rounded bg-rose-600 text-white';
+            } else {
+                state.tAir = 22;
+                sliderAmbient.value = 22;
+                document.getElementById('ambient-val').textContent = '+22°C';
+                badge.textContent = 'ВЫКЛ';
+                badge.className = 'font-mono-tech text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-slate-300';
+            }
+        });
+
+        // Load Mode Selector
+        function setLoadMode(w) {
+            state.phoneLoadWatts = w;
+            if (w > 0 && !state.phoneAttached) {
+                state.phoneAttached = true;
+                phoneGroup.visible = true;
+                document.getElementById('phone-btn-label').textContent = '11S Pro: ВКЛ';
+                document.getElementById('btn-toggle-phone').classList.add('cyber-border-red');
+            } else if (w === 0 && state.phoneAttached) {
+                state.phoneAttached = false;
+                phoneGroup.visible = false;
+                document.getElementById('phone-btn-label').textContent = '11S Pro: ВЫКЛ';
+                document.getElementById('btn-toggle-phone').classList.remove('cyber-border-red');
+            }
+            const labels = { 0: 'Без телефона (0 Вт)', 12: 'Delta Force (12 Вт)', 18: 'AnTuTu V11 (18 Вт)' };
+            document.getElementById('load-val').textContent = labels[w];
+            document.querySelectorAll('.load-btn').forEach((b) => {
+                const active = parseInt(b.getAttribute('data-load'), 10) === w;
+                b.className = active
+                    ? 'load-btn py-1.5 px-2.5 rounded-xl bg-cyan-500/20 border border-cyan-400 text-xs font-bold text-white flex justify-between'
+                    : 'load-btn py-1.5 px-2.5 rounded-xl bg-white/5 border border-white/10 text-xs font-semibold text-slate-300 flex justify-between';
+            });
+        }
+        document.querySelectorAll('.load-btn').forEach((btn) => {
+            btn.addEventListener('click', () => setLoadMode(parseInt(btn.getAttribute('data-load'), 10)));
+        });
+
+        // ============================================================================
+        // 7. MAIN ANIMATION & HUD REFRESH LOOP
+        // ============================================================================
+        let lastTime = performance.now();
+        let lastHudRefresh = 0;
+
+        function animate(now) {
+            requestAnimationFrame(animate);
+            const dt = (now - lastTime) / 1000.0;
+            lastTime = now;
+
+            // 1. Physics Step
+            updateThermodynamics(dt);
+
+            // 2. Spin 7-Blade Rotor
+            fanRotor.rotation.z -= (state.fanRpm / 60.0) * 0.45 * Math.min(dt, 0.05);
+
+            // 3. Smooth Exploded View Interpolation
+            state.explode += (state.targetExplode - state.explode) * Math.min(1, dt * 8.0);
+            for (let i = 0; i < layerGroups.length; i++) {
+                layerGroups[i].position.z = baseZ[i] + explodeOffsetZ[i] * state.explode;
+            }
+            phoneGroup.position.z = -0.98 - 4.0 * state.explode;
+
+            if (selectionBox.visible && state.selectedLayer !== null) {
+                selectionBox.setFromObject(layerGroups[state.selectedLayer]);
+            }
+
+            // 4. Particles & Visuals
+            updateAirflowAndMaterials(Math.min(dt, 0.05));
+
+            // 5. Periodic HUD & Canvas Texture Refresh
+            if (now - lastHudRefresh > 200) {
+                lastHudRefresh = now;
+                const tc = state.tCold;
+                const elCold = document.getElementById('hud-tcold');
+                elCold.textContent = (tc > 0 ? '+' : '') + tc.toFixed(1) + '°C';
+                elCold.className = 'font-mono-tech text-xs sm:text-base font-extrabold ' + (tc <= 0 ? 'text-cyan-400' : 'text-rose-400');
+                document.getElementById('hud-ice-icon').classList.toggle('hidden', tc > 0);
+
+                document.getElementById('hud-thot').textContent = '+' + state.tHot.toFixed(1) + '°C';
+                const elCpu = document.getElementById('hud-tcpu');
+                if (state.phoneAttached) {
+                    elCpu.textContent = '+' + state.tCpu.toFixed(1) + '°C';
+                    elCpu.className = 'font-mono-tech text-xs sm:text-base font-extrabold ' + (state.tCpu < 41 ? 'text-emerald-400' : 'text-rose-500');
+                    updatePhoneScreenCanvas();
+                } else {
+                    elCpu.textContent = 'СНЯТ';
+                    elCpu.className = 'font-mono-tech text-xs sm:text-sm font-bold text-slate-500';
+                }
+
+                document.getElementById('hud-rpm').textContent = `${Math.round(state.fanRpm)} RPM`;
+                document.getElementById('diag-dt').textContent = `${Math.max(0, state.tHot - state.tCold).toFixed(1)}°C`;
+                document.getElementById('diag-q').textContent = `${state.qExhaust.toFixed(1)} Вт`;
+                document.getElementById('diag-ice').textContent = `${state.iceMm.toFixed(1)} мм`;
+
+                if (state.selectedLayer !== null) {
+                    const lt = LAYER_INFO[state.selectedLayer].getTemp(state);
+                    document.getElementById('part-temp').textContent = (lt > 0 ? '+' : '') + lt.toFixed(1) + '°C';
+                }
+                updateColdPlateTexture();
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        window.onload = () => {
+            updateColdPlateTexture();
+            updatePhoneScreenCanvas();
+            animate(performance.now());
+        };
+    </script>
+</body>
+</html>

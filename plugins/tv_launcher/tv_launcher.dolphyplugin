@@ -1,0 +1,276 @@
+__id__ = "dolphy_tv5a_remote"
+__name__ = "TV5A Remote"
+__version__ = "1.0.1"
+__author__ = "Create Plugin Dolphy"
+__icon__ = "rounded:connected_tv"
+__description__ = "ИК-пульт для Alma TV TV5A (протокол RC5)"
+__permissions__ = ["files"]
+
+
+RC5_FREQ = 36000
+
+
+class Tv5aRemote(BasePlugin):
+    def on_plugin_load(self):
+        self.add_module(
+            title="TV5A Remote",
+            description="ИК-пульт Alma TV (RC5)",
+            icon="connected_tv",
+            screen="main",
+            section="PLUGINS",
+        )
+
+    def on_setting_changed(self, payload):
+        self.refresh()
+
+    def rc5_pattern(self, toggle, address, command):
+        half = 889
+        bits = []
+        bits.extend([0, half])
+        bits.extend([0, half])
+        if toggle:
+            bits.extend([half, 0])
+        else:
+            bits.extend([0, half])
+        for i in range(4, -1, -1):
+            bit = (address >> i) & 1
+            if bit:
+                bits.extend([0, half])
+            else:
+                bits.extend([half, 0])
+        for i in range(5, -1, -1):
+            bit = (command >> i) & 1
+            if bit:
+                bits.extend([0, half])
+            else:
+                bits.extend([half, 0])
+        return bits
+
+    def send_rc5(self, command, address=0):
+        try:
+            pattern = self.rc5_pattern(0, address, command)
+            self.api.getAndroid().irTransmit(RC5_FREQ, pattern)
+            self.toast("RC5: ком. {} адр. {}".format(command, address))
+        except Exception as e:
+            self.toast("Ошибка: {}".format(e))
+
+    def send_rc5_addr(self, address, command):
+        try:
+            pattern = self.rc5_pattern(0, address, command)
+            self.api.getAndroid().irTransmit(RC5_FREQ, pattern)
+            self.toast("RC5: ком. {} адр. {}".format(command, address))
+        except Exception as e:
+            self.toast("Ошибка: {}".format(e))
+
+    def screen_main(self, ui, api, state):
+        return ui.scaffold(title="TV5A Remote", content=ui.column([
+            ui.card([
+                ui.text("Протокол: RC5", "titleMedium"),
+                ui.text("Частота: 36 кГц • адрес по умолчанию: 0", "bodySmall", "muted"),
+            ], padding=16),
+            ui.text("Основные кнопки (адрес 0)", "titleMedium"),
+            ui.card([
+                ui.function_row(title="Питание", description="RC5 Power (12)", icon="power_settings_new", on_click=lambda: self.send_rc5(12, 0)),
+                ui.function_row(title="Громкость +", description="RC5 Vol+ (16)", icon="volume_up", on_click=lambda: self.send_rc5(16, 0)),
+                ui.function_row(title="Громкость −", description="RC5 Vol− (17)", icon="volume_down", on_click=lambda: self.send_rc5(17, 0)),
+                ui.function_row(title="Без звука", description="RC5 Mute (13)", icon="volume_off", on_click=lambda: self.send_rc5(13, 0)),
+                ui.function_row(title="Канал +", description="RC5 Ch+ (32)", icon="keyboard_arrow_up", on_click=lambda: self.send_rc5(32, 0)),
+                ui.function_row(title="Канал −", description="RC5 Ch− (33)", icon="keyboard_arrow_down", on_click=lambda: self.send_rc5(33, 0)),
+                ui.function_row(title="Вверх", description="Навигация (1)", icon="arrow_upward", on_click=lambda: self.send_rc5(1, 0)),
+                ui.function_row(title="Вниз", description="Навигация (2)", icon="arrow_downward", on_click=lambda: self.send_rc5(2, 0)),
+                ui.function_row(title="Влево", description="Навигация (3)", icon="arrow_back", on_click=lambda: self.send_rc5(3, 0)),
+                ui.function_row(title="Вправо", description="Навигация (4)", icon="arrow_forward", on_click=lambda: self.send_rc5(4, 0)),
+                ui.function_row(title="OK", description="Подтвердить (5)", icon="check", on_click=lambda: self.send_rc5(5, 0)),
+                ui.function_row(title="Меню", description="Menu (15)", icon="menu", on_click=lambda: self.send_rc5(15, 0)),
+                ui.function_row(title="Назад", description="Back (10)", icon="undo", on_click=lambda: self.send_rc5(10, 0)),
+                ui.function_row(title="Домой", description="Home (не стандарт RC5)", icon="home", on_click=lambda: self.send_rc5(54, 0)),
+            ], padding=8),
+            ui.text("Проверка адресов", "titleMedium"),
+            ui.card([
+                ui.function_row(title="Питание (адрес 0)", description="TV", icon="power_settings_new", on_click=lambda: self.send_rc5_addr(0, 12)),
+                ui.function_row(title="Питание (адрес 5)", description="VCR", icon="power_settings_new", on_click=lambda: self.send_rc5_addr(5, 12)),
+                ui.function_row(title="Питание (адрес 26)", description="Sat", icon="power_settings_new", on_click=lambda: self.send_rc5_addr(26, 12)),
+                ui.function_row(title="Питание (адрес 1)", description="TV2", icon="power_settings_new", on_click=lambda: self.send_rc5_addr(1, 12)),
+            ], padding=8),
+        ], padding=16, spacing=12))
+
+    def on_plugin_unload(self):
+        try:
+            self.api.getAndroid().release()
+        except Exception:
+            passeturn ui.scaffold(title="TV5A Remote", content=ui.column([
+            ui.card([
+                ui.text("ИК + Wi-Fi пульт", "titleMedium"),
+                ui.text("Адрес RC5: {} • Частота: 36 кГц".format(self.get_setting("rc5_address", 0)), "bodySmall", "muted"),
+            ], padding=16),
+            ui.card([
+                ui.function_row(title="TV5A (ИК RC5)", description="Кнопки, крестовина, цифры", icon="settings_remote", on_click=lambda: self.navigate("ir")),
+                ui.function_row(title="Sakura (ИК NEC)", description="Кнопки телевизора Sakura", icon="tv", on_click=lambda: self.navigate("sakura")),
+                ui.function_row(title="Wi-Fi пульт (ADB)", description="Управление по сети", icon="wifi", on_click=lambda: self.navigate("wifi")),
+                ui.function_row(title="Проверка ИК", description="Есть ли эмиттер", icon="settings_input_antenna", on_click=self.check_ir),
+                ui.function_row(title="Лог команд", description="Последние 20", icon="list_alt", on_click=lambda: self.navigate("log")),
+            ], padding=8),
+        ], padding=16, spacing=12))
+
+    def screen_ir(self, ui, api, state):
+        addr = int(self.get_setting("rc5_address", 0))
+        return ui.scaffold(title="TV5A (RC5)", content=ui.column([
+            ui.card([
+                ui.text("Адрес RC5: {}".format(addr), "titleMedium"),
+            ], padding=12),
+            ui.card([
+                ui.function_row(title="Адрес 0 (TV)", description="Выбрать", icon="looks_one", on_click=lambda: self.set_address(0)),
+                ui.function_row(title="Адрес 5 (VCR)", description="Выбрать", icon="looks_two", on_click=lambda: self.set_address(5)),
+                ui.function_row(title="Адрес 26 (Sat)", description="Выбрать", icon="looks_3", on_click=lambda: self.set_address(26)),
+                ui.function_row(title="Адрес 1 (TV2)", description="Выбрать", icon="looks_4", on_click=lambda: self.set_address(1)),
+                ui.function_row(title="Автоперебор 0,5,26,1", description="Отправить Power на все", icon="autorenew", on_click=self.try_all_addresses),
+            ], padding=8),
+            ui.text("Крестовина", "titleMedium"),
+            ui.row([ui.icon_button("arrow_upward", lambda: self.send_rc5(1))], spacing=8, fill_max_width=True),
+            ui.row([
+                ui.icon_button("arrow_back", lambda: self.send_rc5(3)),
+                ui.icon_button("check", lambda: self.send_rc5(5)),
+                ui.icon_button("arrow_forward", lambda: self.send_rc5(4)),
+            ], spacing=8, fill_max_width=True),
+            ui.row([ui.icon_button("arrow_downward", lambda: self.send_rc5(2))], spacing=8, fill_max_width=True),
+            ui.text("Основные", "titleMedium"),
+            ui.card([
+                ui.function_row(title="Питание", description="RC5 12", icon="power_settings_new", on_click=lambda: self.send_rc5(12)),
+                ui.function_row(title="Громкость +", description="RC5 16 (удерж.)", icon="volume_up", on_click=lambda: self.send_repeat(16, 3)),
+                ui.function_row(title="Громкость −", description="RC5 17 (удерж.)", icon="volume_down", on_click=lambda: self.send_repeat(17, 3)),
+                ui.function_row(title="Без звука", description="RC5 13", icon="volume_off", on_click=lambda: self.send_rc5(13)),
+                ui.function_row(title="Канал +", description="RC5 32", icon="keyboard_arrow_up", on_click=lambda: self.send_rc5(32)),
+                ui.function_row(title="Канал −", description="RC5 33", icon="keyboard_arrow_down", on_click=lambda: self.send_rc5(33)),
+                ui.function_row(title="Меню", description="RC5 15", icon="menu", on_click=lambda: self.send_rc5(15)),
+                ui.function_row(title="Назад", description="RC5 10", icon="undo", on_click=lambda: self.send_rc5(10)),
+                ui.function_row(title="Домой", description="RC5 54", icon="home", on_click=lambda: self.send_rc5(54)),
+            ], padding=8),
+            ui.text("Цифры", "titleMedium"),
+            ui.row([
+                ui.icon_button("looks_one", lambda: self.send_rc5(1)),
+                ui.icon_button("looks_two", lambda: self.send_rc5(2)),
+                ui.icon_button("looks_3", lambda: self.send_rc5(3)),
+            ], spacing=8),
+            ui.row([
+                ui.icon_button("looks_4", lambda: self.send_rc5(4)),
+                ui.icon_button("looks_5", lambda: self.send_rc5(5)),
+                ui.icon_button("looks_6", lambda: self.send_rc5(6)),
+            ], spacing=8),
+            ui.row([
+                ui.icon_button("looks_7", lambda: self.send_rc5(7)),
+                ui.icon_button("looks_8", lambda: self.send_rc5(8)),
+                ui.icon_button("looks_9", lambda: self.send_rc5(9)),
+            ], spacing=8),
+            ui.row([ui.icon_button("looks_0", lambda: self.send_rc5(0))], spacing=8),
+            ui.button("Назад", lambda: self.navigate("main"), style="tonal", fill_max_width=True),
+        ], padding=16, spacing=8))
+
+    def screen_sakura(self, ui, api, state):
+        return ui.scaffold(title="Sakura", content=ui.column([
+            ui.card([
+                ui.text("Телевизор Sakura", "titleMedium"),
+                ui.text("Протокол: NEC, частота 38 кГц", "bodySmall", "muted"),
+            ], padding=16),
+            ui.card([
+                ui.function_row(title="Питание", description="Power", icon="power_settings_new", on_click=lambda: self.send_sakura("power")),
+                ui.function_row(title="Громкость +", description="Vol+", icon="volume_up", on_click=lambda: self.send_sakura("vol_up")),
+                ui.function_row(title="Громкость −", description="Vol−", icon="volume_down", on_click=lambda: self.send_sakura("vol_down")),
+                ui.function_row(title="Без звука", description="Mute", icon="volume_off", on_click=lambda: self.send_sakura("mute")),
+                ui.function_row(title="Канал +", description="CH+", icon="keyboard_arrow_up", on_click=lambda: self.send_sakura("ch_up")),
+                ui.function_row(title="Канал −", description="CH−", icon="keyboard_arrow_down", on_click=lambda: self.send_sakura("ch_down")),
+                ui.function_row(title="Вверх", description="↑", icon="arrow_upward", on_click=lambda: self.send_sakura("up")),
+                ui.function_row(title="Вниз", description="↓", icon="arrow_downward", on_click=lambda: self.send_sakura("down")),
+                ui.function_row(title="Влево", description="←", icon="arrow_back", on_click=lambda: self.send_sakura("left")),
+                ui.function_row(title="Вправо", description="→", icon="arrow_forward", on_click=lambda: self.send_sakura("right")),
+                ui.function_row(title="OK", description="Подтвердить", icon="check", on_click=lambda: self.send_sakura("ok")),
+                ui.function_row(title="Назад", description="Back", icon="undo", on_click=lambda: self.send_sakura("back")),
+                ui.function_row(title="Домой", description="Home", icon="home", on_click=lambda: self.send_sakura("home")),
+                ui.function_row(title="Меню", description="Menu", icon="menu", on_click=lambda: self.send_sakura("menu")),
+                ui.function_row(title="Источник", description="Source", icon="input", on_click=lambda: self.send_sakura("source")),
+            ], padding=8),
+            ui.button("Назад", lambda: self.navigate("main"), style="tonal", fill_max_width=True),
+        ], padding=16, spacing=12))
+
+    def screen_wifi(self, ui, api, state):
+        return ui.scaffold(title="Wi-Fi пульт", content=ui.column([
+            ui.card([
+                ui.text("Управление через ADB", "titleMedium"),
+                ui.text("Нужна отладка по ADB на TV5A + root/adb на телефоне", "bodySmall", "muted"),
+            ], padding=16),
+            ui.text_field(self.get_setting("tv_ip", ""), self.on_tv_ip, label="IP-адрес TV5A", single_line=True),
+            ui.card([
+                ui.function_row(title="Подключиться", description="adb connect IP:5555", icon="link", on_click=self.adb_connect),
+                ui.function_row(title="Питание", description="KEYCODE_POWER", icon="power_settings_new", on_click=lambda: self.adb_key("KEYCODE_POWER")),
+                ui.function_row(title="Домой", description="KEYCODE_HOME", icon="home", on_click=lambda: self.adb_key("KEYCODE_HOME")),
+                ui.function_row(title="Назад", description="KEYCODE_BACK", icon="undo", on_click=lambda: self.adb_key("KEYCODE_BACK")),
+                ui.function_row(title="Меню", description="KEYCODE_MENU", icon="menu", on_click=lambda: self.adb_key("KEYCODE_MENU")),
+                ui.function_row(title="Вверх", description="DPAD_UP", icon="arrow_upward", on_click=lambda: self.adb_key("KEYCODE_DPAD_UP")),
+                ui.function_row(title="Вниз", description="DPAD_DOWN", icon="arrow_downward", on_click=lambda: self.adb_key("KEYCODE_DPAD_DOWN")),
+                ui.function_row(title="Влево", description="DPAD_LEFT", icon="arrow_back", on_click=lambda: self.adb_key("KEYCODE_DPAD_LEFT")),
+                ui.function_row(title="Вправо", description="DPAD_RIGHT", icon="arrow_forward", on_click=lambda: self.adb_key("KEYCODE_DPAD_RIGHT")),
+                ui.function_row(title="OK", description="DPAD_CENTER", icon="check", on_click=lambda: self.adb_key("KEYCODE_DPAD_CENTER")),
+                ui.function_row(title="Громкость +", description="VOLUME_UP", icon="volume_up", on_click=lambda: self.adb_key("KEYCODE_VOLUME_UP")),
+                ui.function_row(title="Громкость −", description="VOLUME_DOWN", icon="volume_down", on_click=lambda: self.adb_key("KEYCODE_VOLUME_DOWN")),
+            ], padding=8),
+            ui.text("Приложения", "titleMedium"),
+            ui.card([
+                ui.function_row(title="YouTube", description="Запуск", icon="play_circle", on_click=lambda: self.adb_launch("com.google.android.youtube.tv")),
+                ui.function_row(title="Netflix", description="Запуск", icon="play_circle", on_click=lambda: self.adb_launch("com.netflix.ninja")),
+                ui.function_row(title="Kodi", description="Запуск", icon="play_circle", on_click=lambda: self.adb_launch("org.xbmc.kodi")),
+            ], padding=8),
+            ui.button("Назад", lambda: self.navigate("main"), style="tonal", fill_max_width=True),
+        ], padding=16, spacing=12))
+
+    def on_tv_ip(self, v):
+        self.set_setting("tv_ip", str(v))
+
+    def adb(self, cmd):
+        ip = str(self.get_setting("tv_ip", "")).strip()
+        if not ip:
+            self.toast("Введите IP")
+            return
+        try:
+            result = self.shell("adb -s {}:5555 shell {}".format(ip, cmd))
+            self.add_log("ADB: {}".format(cmd))
+            self.toast(str(result)[:80] if result else "Отправлено")
+        except Exception as e:
+            self.toast("Ошибка: {}".format(e))
+
+    def adb_connect(self):
+        ip = str(self.get_setting("tv_ip", "")).strip()
+        if not ip:
+            self.toast("Введите IP")
+            return
+        try:
+            result = self.shell("adb connect {}:5555".format(ip))
+            self.add_log("ADB connect {}".format(ip))
+            self.toast(str(result)[:80] if result else "adb connect")
+        except Exception as e:
+            self.toast("Ошибка: {}".format(e))
+
+    def adb_key(self, keycode):
+        self.adb("input keyevent {}".format(keycode))
+
+    def adb_launch(self, pkg):
+        self.adb("monkey -p {} -c android.intent.category.LAUNCHER 1".format(pkg))
+
+    def screen_log(self, ui, api, state):
+        log = self.get_setting("log", [])
+        if not isinstance(log, list):
+            log = []
+        rows = []
+        for entry in log:
+            rows.append(ui.function_row(title=str(entry), description="", icon="history"))
+        if not rows:
+            rows = [ui.card([ui.text("Лог пуст", "titleMedium")])]
+        return ui.scaffold(title="Лог команд", content=ui.column([
+            ui.card(rows, padding=8),
+            ui.button("Очистить", self.clear_log, style="tonal", fill_max_width=True),
+            ui.button("Назад", lambda: self.navigate("main"), style="tonal", fill_max_width=True),
+        ], padding=16, spacing=12))
+
+    def on_plugin_unload(self):
+        try:
+            self.api.getAndroid().release()
+        except Exception:
+            pass

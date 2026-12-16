@@ -1,0 +1,1502 @@
+__id__ = "gps_cam_map"
+__name__ = "GPS Camera Map"
+__version__ = "1.0.0"
+__author__ = "@pixelfloppa"
+__description__ = "Карта камер РФ: OSM, Windy, YouTube Live, Narodmon, Shodan, JSON/M3U + плеер"
+__icon__ = "rounded:videocam"
+__permissions__ = ["location", "shizuku"]
+
+import html
+import json
+import math
+import re
+import time
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+# Вставь сюда свой ключ Windy, если хочешь, чтобы он работал сразу без настроек
+DEFAULT_WINDY_KEY = "3jeUHWGY4SdrQ3F5ydJlF2PpAY6MkdpV"
+
+HTML_HEAD = (
+    '<!doctype html><html><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">'
+    '<style>*{box-sizing:border-box;margin:0;padding:0}'
+    'html,body{width:100%;height:100%;overflow:hidden;background:#0b0b0d;border-radius:16px}'
+    'canvas{display:block;width:100%;height:100%;border-radius:16px}</style></head>'
+    '<body><canvas id="c"></canvas><script>'
+)
+HTML_TAIL = '</script></body></html>'
+
+CAM_MAP_JS = r"""(function(){
+'use strict';
+var D = __DATA__;
+var cv = document.getElementById('c'), ctx = cv.getContext('2d');
+var W = 360, H = 420, DPR = 1, TAU = Math.PI * 2;
+var cache = {}, cacheKeys = [], MAX_TILES = 120;
+var dirty = true, HIT = [], BTN = [];
+var HAS_F = ('filter' in ctx);
+
+// Стили: 0 = ArcGIS тёмная, 1 = ArcGIS светлая, 2 = ArcGIS Спутник
+var Z = 14, CC = [D.lat, D.lon], ST = 0, FLT = D.flt || 'all', SEL = (typeof D.sel === 'number' ? D.sel : -1);
+try {
+  var sv = JSON.parse(localStorage.getItem('cammap_v1') || '{}');
+  if (typeof sv.z === 'number' && sv.z >= 3 && sv.z <= 18) Z = sv.z;
+  if (typeof sv.lat === 'number' && typeof sv.lon === 'number') CC = [sv.lat, sv.lon];
+  if (typeof sv.st === 'number') ST = sv.st % 3;
+} catch (e) {}
+
+function save(){
+  try {
+    localStorage.setItem('cammap_v1', JSON.stringify({lat: CC[0], lon: CC[1], z: Z, st: ST}));
+  } catch (e) {}
+}
+
+window.__getCenter = function(){
+  return {lat: CC[0], lon: CC[1], z: Z};
+};
+
+window.__updMe = function(lat, lon){
+  D.lat = lat; D.lon = lon; dirty = true;
+};
+
+window.__setFilter = function(f){
+  FLT = f || 'all'; SEL = -1; dirty = true;
+};
+
+function passFilter(c){
+  if (c.no_geo) return false;
+  if (FLT === 'all') return true;
+  if (FLT === 'live') return c.t === 'stream' && !!c.live;
+  if (FLT === 'photo') return c.t === 'stream' && !c.live;
+  if (FLT === 'speed') return c.t === 'speed';
+  return c.t === 'cctv';
+}
+
+window.__hit = function(x, y){
+  for (var k = 0; k < BTN.length; k++) {
+    var b = BTN[k];
+    if (x >= b[0] - 4 && x <= b[0] + b[2] + 4 && y >= b[1] - 4 && y <= b[1] + b[3] + 4) {
+      return -1;
+    }
+  }
+  var best = null, bd = 1e9;
+  for (var i = 0; i < HIT.length; i++) {
+    var dx = HIT[i].x - x, dy = HIT[i].y - y;
+    var dd = Math.sqrt(dx * dx + dy * dy);
+    if (dd < bd) { bd = dd; best = HIT[i]; }
+  }
+  if (!best || bd > 28) {
+    if (SEL !== -1) { SEL = -1; dirty = true; return -2; }
+    return -1;
+  }
+  if (best.cl) {
+    Z = Math.min(18, Z + 2);
+    CC = [best.lat, best.lon];
+    save();
+    dirty = true;
+    return -1;
+  }
+  SEL = best.i;
+  dirty = true;
+  return best.i;
+};
+
+function resize(){
+  DPR = window.devicePixelRatio || 1;
+  W = window.innerWidth || 360; H = window.innerHeight || 420;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  dirty = true;
+}
+
+function tileUrl(srcId, z, x, y){
+  if (srcId === 2) {
+    return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/' + z + '/' + y + '/' + x;
+  }
+  return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/' + z + '/' + y + '/' + x;
+}
+
+function tile(z, x, y){
+  var n = Math.pow(2, z); x = ((x % n) + n) % n;
+  if (y < 0 || y >= n) return null;
+  var srcId = (ST === 2) ? 2 : 0;
+  var k = srcId + '/' + z + '/' + x + '/' + y, t = cache[k];
+  if (t) return t.ok ? t.img : null;
+  if (cacheKeys.length >= MAX_TILES) {
+    var old = cacheKeys.shift();
+    delete cache[old];
+  }
+  var img = new Image();
+  t = cache[k] = {img: img, ok: false};
+  cacheKeys.push(k);
+  img.onload = function(){ t.ok = true; dirty = true; };
+  img.onerror = function(){ t.ok = false; };
+  img.src = tileUrl(srcId, z, x, y);
+  return null;
+}
+
+function wx(lon, z){ return (lon + 180) / 360 * 256 * Math.pow(2, z); }
+function wy(lat, z){ var r = lat * Math.PI / 180; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 256 * Math.pow(2, z); }
+function ilon(x, z){ return x / (256 * Math.pow(2, z)) * 360 - 180; }
+function ilat(y, z){ var n = Math.PI - 2 * Math.PI * y / (256 * Math.pow(2, z)); return Math.atan(Math.sinh(n)) * 180 / Math.PI; }
+function proj(lat, lon){ return [W / 2 + wx(lon, Z) - wx(CC[1], Z), H / 2 + wy(lat, Z) - wy(CC[0], Z)]; }
+
+function drawCamDot(p, c, idx){
+  HIT.push({cl: false, i: idx, x: p[0], y: p[1]});
+  var col = c.t === 'stream' ? (c.live ? '#00e5ff' : '#7e57c2') : (c.t === 'speed' ? '#ffca28' : '#ff5252');
+  var rad = c.t === 'stream' ? 6.5 : 4.8;
+  if (SEL === idx) {
+    ctx.beginPath(); ctx.arc(p[0], p[1], rad + 5, 0, TAU);
+    ctx.lineWidth = 2.2; ctx.strokeStyle = '#fff'; ctx.stroke();
+  }
+  ctx.beginPath(); ctx.arc(p[0], p[1], rad, 0, TAU);
+  ctx.fillStyle = col; ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = '#000'; ctx.stroke();
+}
+
+function draw(){
+  dirty = false;
+  HIT = [];
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = '#0b0b0d'; ctx.fillRect(0, 0, W, H);
+
+  var zi = Math.max(3, Math.min(18, Math.round(Z))), sc = Math.pow(2, Z - zi), ts = 256 * sc;
+  var cx = wx(CC[1], zi) / 256, cy = wy(CC[0], zi) / 256;
+  var x0 = Math.floor(cx - W / 2 / ts), x1 = Math.floor(cx + W / 2 / ts);
+  var y0 = Math.floor(cy - H / 2 / ts), y1 = Math.floor(cy + H / 2 / ts);
+  var needDarkFilter = (ST === 0 && HAS_F);
+
+  if (needDarkFilter) ctx.filter = 'grayscale(1) brightness(0.54) contrast(1.6) brightness(0.55)';
+  for (var x = x0; x <= x1; x++) {
+    for (var y = y0; y <= y1; y++) {
+      var im = tile(zi, x, y);
+      if (im) ctx.drawImage(im, (x - cx) * ts + W / 2, (y - cy) * ts + H / 2, ts + 1, ts + 1);
+    }
+  }
+  if (needDarkFilter) ctx.filter = 'none';
+
+  var cams = D.cams || [];
+  var useCluster = (Z < 15.5);
+  var grid = {}, mapCount = 0;
+
+  for (var i = 0; i < cams.length; i++) {
+    var c = cams[i];
+    if (!passFilter(c)) continue;
+    mapCount++;
+    var p = proj(c.lat, c.lon);
+    if (p[0] < -20 || p[0] > W + 20 || p[1] < -20 || p[1] > H + 20) continue;
+
+    if (!useCluster || SEL === i) {
+      drawCamDot(p, c, i);
+    } else {
+      var gx = Math.floor(p[0] / 30), gy = Math.floor(p[1] / 30);
+      var key = gx + ':' + gy;
+      if (!grid[key]) grid[key] = {items: [], sx: 0, sy: 0, sla: 0, slo: 0, hasStream: false};
+      var g = grid[key];
+      g.items.push({i: i, c: c, p: p});
+      g.sx += p[0]; g.sy += p[1]; g.sla += c.lat; g.slo += c.lon;
+      if (c.t === 'stream') g.hasStream = true;
+    }
+  }
+
+  if (useCluster) {
+    var keys = Object.keys(grid);
+    for (var k = 0; k < keys.length; k++) {
+      var g = grid[keys[k]], n = g.items.length;
+      if (n === 1) {
+        drawCamDot(g.items[0].p, g.items[0].c, g.items[0].i);
+      } else {
+        var mx = g.sx / n, my = g.sy / n;
+        HIT.push({cl: true, lat: g.sla / n, lon: g.slo / n, x: mx, y: my});
+        var r = Math.min(18, 10 + Math.sqrt(n) * 1.8);
+        ctx.beginPath(); ctx.arc(mx, my, r, 0, TAU);
+        ctx.fillStyle = g.hasStream ? 'rgba(0,180,220,0.88)' : 'rgba(229,57,53,0.88)';
+        ctx.fill();
+        ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(n), mx, my + 0.5);
+      }
+    }
+  }
+
+  // Прицел по центру
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(W / 2 - 7, H / 2); ctx.lineTo(W / 2 + 7, H / 2);
+  ctx.moveTo(W / 2, H / 2 - 7); ctx.lineTo(W / 2, H / 2 + 7);
+  ctx.stroke();
+
+  // Пользователь (GPS)
+  var me = proj(D.lat, D.lon);
+  ctx.beginPath(); ctx.arc(me[0], me[1], 7, 0, TAU);
+  ctx.fillStyle = '#00e676'; ctx.fill();
+  ctx.lineWidth = 2.5; ctx.strokeStyle = '#000'; ctx.stroke();
+
+  // Легенда
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillRect(8, 8, W - 64, 24);
+  ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ff5252'; ctx.fillText('●CCTV', 12, 20);
+  ctx.fillStyle = '#ffca28'; ctx.fillText('●Радар', 58, 20);
+  ctx.fillStyle = '#00e5ff'; ctx.fillText('●Live', 112, 20);
+  ctx.fillStyle = '#7e57c2'; ctx.fillText('●Фото', 154, 20);
+  ctx.fillStyle = '#eee'; ctx.fillText('(' + mapCount + ')', 202, 20);
+
+  // Кнопки
+  BTN = [];
+  var names = ['+', '−', '◎', '◐'], bx = W - 40, by = 12;
+  for (var j = 0; j < 4; j++) {
+    var y = by + j * 40;
+    BTN.push([bx, y, 32, 32, j]);
+    ctx.fillStyle = 'rgba(0,0,0,0.75)';
+    ctx.fillRect(bx, y, 32, 32);
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 1; ctx.strokeRect(bx, y, 32, 32);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(names[j], bx + 16, y + 16);
+  }
+}
+
+var ptr = {}, last = 0;
+function dist2(){ var k = Object.keys(ptr); if (k.length < 2) return 0; return Math.hypot(ptr[k[0]].x - ptr[k[1]].x, ptr[k[0]].y - ptr[k[1]].y); }
+cv.style.touchAction = 'none';
+cv.addEventListener('pointerdown', function(e){
+  cv.setPointerCapture(e.pointerId);
+  ptr[e.pointerId] = {x: e.clientX, y: e.clientY};
+  if (Object.keys(ptr).length === 1) {
+    for (var k = 0; k < BTN.length; k++) {
+      var b = BTN[k];
+      if (e.clientX >= b[0] && e.clientX <= b[0] + b[2] && e.clientY >= b[1] && e.clientY <= b[1] + b[3]) {
+        if (b[4] === 0) Z = Math.min(18, Z + 1);
+        else if (b[4] === 1) Z = Math.max(4, Z - 1);
+        else if (b[4] === 2) { CC = [D.lat, D.lon]; Z = 15; }
+        else ST = (ST + 1) % 3;
+        save(); dirty = true; return;
+      }
+    }
+  }
+  last = dist2(); e.preventDefault();
+});
+cv.addEventListener('pointermove', function(e){
+  var p = ptr[e.pointerId]; if (!p) return;
+  var n = Object.keys(ptr).length;
+  if (n === 1) {
+    var dx = e.clientX - p.x, dy = e.clientY - p.y;
+    CC = [ilat(wy(CC[0], Z) - dy, Z), ilon(wx(CC[1], Z) - dx, Z)];
+    p.x = e.clientX; p.y = e.clientY; dirty = true;
+  } else if (n === 2) {
+    p.x = e.clientX; p.y = e.clientY;
+    var d = dist2();
+    if (last > 10 && d > 10) Z = Math.max(4, Math.min(18, Z + Math.log(d / last) / Math.LN2));
+    last = d; dirty = true;
+  }
+  e.preventDefault();
+});
+function up(e){ delete ptr[e.pointerId]; last = dist2(); save(); }
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+function loop(){ if (dirty) draw(); requestAnimationFrame(loop); }
+window.addEventListener('resize', resize);
+resize(); loop();
+})();"""
+
+
+FILTERS_LIST = [
+    ("all", "Все"),
+    ("live", "Live"),
+    ("photo", "Фото"),
+    ("speed", "Радары"),
+    ("cctv", "CCTV"),
+]
+
+TRANSLIT_MAP = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+
+
+def translit_ru(text):
+    return "".join(TRANSLIT_MAP.get(ch, ch) for ch in str(text).lower())
+
+
+def fmt_http_err(e):
+    if isinstance(e, urllib.error.HTTPError):
+        return "HTTP %d" % e.code
+    return str(e)[:28]
+
+
+class GpsCamMapPlugin(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self._ready = False
+        self.lat = 45.0355
+        self.lon = 38.9753
+        self.city_name = ""
+        self.gps_status = "GPS: ожидание..."
+        self.scan_status = "Нажми «Вокруг меня» или «В этой области»"
+        self.scanning = False
+        self.page = 0  # 0: Карта, 1: Список, 2: Избранное, 3: Настройки
+        self.map_filter = "all"
+        self.list_filter = "all"
+        self.list_limit = 50
+        self.cams = []
+        self.favorites = []
+        self.selected_idx = -1
+        self.stream_cam = None
+        self.player_full = False
+        self.player_land = False
+        self._map_html_cache = ""
+        # Настройки и ключи
+        self.radius_m = 2000
+        self.windy_km = 20
+        self.only_live = False
+        self.windy_key = DEFAULT_WINDY_KEY
+        self.yt_key = ""
+        self.narodmon_key = ""
+        self.narodmon_uuid = ""
+        self.shodan_key = ""
+        self.custom_api_url = ""
+        # Живой GPS
+        self._gps_mgr = None
+        self._gps_lis = None
+        self._gps_on = False
+        # WebView bridge (храним ссылки, чтобы GC не собрал Java-прокси)
+        self._tp_t = 0.0
+        self._tp_h = None
+        self._tp_view = None
+        self._tp_keep = None
+        self._tp_refs = []
+        self._js_ref = None
+        self._attach_ref = None
+
+    def on_plugin_load(self):
+        try:
+            self.radius_m = int(self.get_setting("radius_m", 2000) or 2000)
+            self.windy_km = int(self.get_setting("windy_km", 20) or 20)
+            self.only_live = bool(self.get_setting("only_live", False))
+            saved_w = str(self.get_setting("windy_key", "") or "")
+            self.windy_key = saved_w if saved_w else DEFAULT_WINDY_KEY
+            self.yt_key = str(self.get_setting("yt_key", "") or "")
+            self.narodmon_key = str(self.get_setting("narodmon_key", "") or "")
+            self.shodan_key = str(self.get_setting("shodan_key", "") or "")
+            self.custom_api_url = str(self.get_setting("custom_api_url", "") or "")
+
+            uid = str(self.get_setting("narodmon_uuid", "") or "")
+            if not uid:
+                uid = uuid.uuid4().hex
+                self.set_setting("narodmon_uuid", uid)
+            self.narodmon_uuid = uid
+
+            favs = self.get_setting("favorites", [])
+            if isinstance(favs, list):
+                self.favorites = favs
+
+            cached = self.get_setting("cached_cams", None)
+            if isinstance(cached, list) and cached:
+                self.cams = cached
+                self.scan_status = "Из кэша: %d камер" % len(cached)
+
+            self._ready = True
+            self.add_module(
+                title="Карта камер",
+                description="OSM, Windy, YouTube Live, Narodmon, Shodan, JSON/M3U",
+                icon="videocam",
+                screen="main",
+                section="PLUGINS",
+                order=20
+            )
+            self.update_gps(refresh_ui=False)
+            self._start_live_gps()
+        except Exception:
+            pass
+
+    def on_plugin_disable(self):
+        self._cleanup()
+
+    def on_plugin_unload(self):
+        self._cleanup()
+
+    def _cleanup(self):
+        self._ready = False
+        self._reset_orientation()
+        self._stop_live_gps()
+        self._tp_view = None
+        self._tp_keep = None
+        self._tp_refs = []
+        self._js_ref = None
+        self._attach_ref = None
+
+    def _safe_refresh(self):
+        if not self._ready:
+            return
+        try:
+            self.refresh()
+        except Exception:
+            pass
+
+    # --- Избранное и копирование ---
+    @staticmethod
+    def _cam_key(cam):
+        if cam.get("url"):
+            return "u:" + str(cam["url"]).strip()
+        return "g:%.5f,%.5f,%s" % (float(cam.get("lat", 0)), float(cam.get("lon", 0)), str(cam.get("name", "")))
+
+    def _is_fav(self, cam):
+        k = self._cam_key(cam)
+        return any(self._cam_key(f) == k for f in self.favorites)
+
+    def _toggle_fav(self, cam):
+        if not isinstance(cam, dict):
+            return
+        k = self._cam_key(cam)
+        if self._is_fav(cam):
+            self.favorites = [f for f in self.favorites if self._cam_key(f) != k]
+            self.toast("Убрано из избранного")
+        else:
+            self.favorites.insert(0, dict(cam))
+            self.toast("Сохранено в избранное")
+        try:
+            self.set_setting("favorites", self.favorites[:100])
+        except Exception:
+            pass
+        self._safe_refresh()
+
+    def _copy_cam(self, cam):
+        if not isinstance(cam, dict):
+            return
+        parts = [str(cam.get("name") or "Камера")]
+        if not cam.get("no_geo"):
+            parts.append("%.6f, %.6f" % (float(cam["lat"]), float(cam["lon"])))
+        if cam.get("url"):
+            parts.append(str(cam["url"]))
+        try:
+            ok = self.api.getAndroid().clipboardSet("\n".join(parts))
+            self.toast("Скопировано в буфер" if ok else "Не удалось скопировать")
+        except Exception as e:
+            self.toast("Ошибка: " + str(e)[:60])
+
+    # --- Ориентация и плеер ---
+    def _set_orientation(self, landscape):
+        try:
+            act = self.api.getActivity()
+            if act is not None:
+                act.setRequestedOrientation(0 if landscape else -1)
+                self.player_land = landscape
+        except Exception:
+            pass
+
+    def _reset_orientation(self):
+        if self.player_land:
+            self._set_orientation(False)
+
+    def _player_height_dp(self):
+        try:
+            act = self.api.getActivity()
+            if act is not None:
+                dm = act.getResources().getDisplayMetrics()
+                h_dp = int(dm.heightPixels / max(1.0, float(dm.density)))
+                return max(220, h_dp - 88)
+        except Exception:
+            pass
+        return 300 if self.player_land else 620
+
+    def _build_player_webview(self, ui, cam, height):
+        url = str(cam.get("url") or "")
+        low = url.lower()
+
+        if ".m3u8" in low:
+            u_js = json.dumps(url)
+            hls_html = f"""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{{margin:0;padding:0;width:100%;height:100%;background:#000;display:flex;align-items:center;justify-content:center}}
+video{{width:100%;height:100%;object-fit:contain}}</style>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+</head><body><video id="v" controls autoplay playsinline></video><script>
+var v=document.getElementById('v'), u={u_js};
+if (v.canPlayType('application/vnd.apple.mpegurl')) {{ v.src=u; v.play().catch(function(){{}}); }}
+else if (window.Hls && Hls.isSupported()) {{ var h=new Hls(); h.loadSource(u); h.attachMedia(v); h.on(Hls.Events.MANIFEST_PARSED,function(){{v.play().catch(function(){{}});}}); }}
+else {{ v.src=u; }}
+</script></body></html>"""
+            return ui.webview(html=hls_html, height=height, fill_max_size=False)
+
+        if cam.get("src") == "narodmon" or any(low.split("?")[0].endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".webp")):
+            u_js = json.dumps(url)
+            img_html = f"""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{{margin:0;padding:0;width:100%;height:100%;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden}}
+img{{max-width:100%;max-height:100%;object-fit:contain}}
+#t{{position:fixed;top:8px;right:8px;background:rgba(0,0,0,0.7);color:#0f0;font:11px monospace;padding:4px 8px;border-radius:6px}}</style>
+</head><body><img id="im"><div id="t">Загрузка...</div><script>
+var base={u_js}, im=document.getElementById('im'), t=document.getElementById('t');
+function upd(){{
+  var sep = base.indexOf('?') >= 0 ? '&' : '?';
+  im.src = base + sep + '_t=' + Date.now();
+  var d = new Date();
+  t.textContent = 'Авто 20с · ' + d.toTimeString().slice(0,8);
+}}
+upd(); setInterval(upd, 20000);
+</script></body></html>"""
+            return ui.webview(html=img_html, height=height, fill_max_size=False)
+
+        return ui.webview(url=url, height=height, fill_max_size=False)
+
+    # --- Живой GPS ---
+    def _start_live_gps(self):
+        if self._gps_on or not self._ready:
+            return
+        try:
+            from java import jclass, dynamic_proxy, jlong, jfloat
+            ctx = self.api.getContext()
+            mgr = ctx.getSystemService("location")
+            LL = jclass("android.location.LocationListener")
+            plugin = self
+
+            class _L(dynamic_proxy(LL)):
+                def onLocationChanged(me, loc):
+                    try:
+                        if hasattr(loc, "size"):
+                            loc = loc.get(loc.size() - 1)
+                        plugin._on_live_loc(loc)
+                    except Exception:
+                        pass
+
+                def onProviderEnabled(me, p):
+                    pass
+
+                def onProviderDisabled(me, p):
+                    pass
+
+                def onStatusChanged(me, p, s, e):
+                    pass
+
+            lis = _L()
+            looper = jclass("android.os.Looper").getMainLooper()
+            started = False
+            for prov in ("gps", "network"):
+                try:
+                    mgr.requestLocationUpdates(prov, jlong(2500), jfloat(5.0), lis, looper)
+                    started = True
+                except Exception:
+                    pass
+            if started:
+                self._gps_mgr, self._gps_lis, self._gps_on = mgr, lis, True
+        except Exception:
+            pass
+
+    def _stop_live_gps(self):
+        mgr, lis = self._gps_mgr, self._gps_lis
+        self._gps_on = False
+        self._gps_mgr = self._gps_lis = None
+        if mgr is not None and lis is not None:
+            try:
+                mgr.removeUpdates(lis)
+            except Exception:
+                pass
+
+    def _on_live_loc(self, loc):
+        if not self._ready:
+            return
+        lat, lon = float(loc.getLatitude()), float(loc.getLongitude())
+        if not (math.isfinite(lat) and math.isfinite(lon)) or (abs(lat) < 1e-6 and abs(lon) < 1e-6):
+            return
+        self.lat, self.lon = lat, lon
+        self.gps_status = "GPS (Live): %.5f, %.5f" % (lat, lon)
+        if self.page == 0 and self.stream_cam is None:
+            self._eval_js("window.__updMe && window.__updMe(%.6f, %.6f)" % (lat, lon))
+
+    def _get_location_from_shizuku(self):
+        try:
+            res = self.shizuku("dumpsys location")
+            if isinstance(res, dict) and res.get("ok"):
+                m = re.search(r"Location\[\w+\s+(-?\d+\.\d+),(-?\d+\.\d+)", res.get("out", "") or "")
+                if m:
+                    return float(m.group(1)), float(m.group(2))
+        except Exception:
+            pass
+        return None
+
+    def update_gps(self, refresh_ui=True):
+        found = False
+        try:
+            raw = self.api.getAndroid().locationLastJson()
+            if raw:
+                data = json.loads(raw) if isinstance(raw, str) else raw
+                lat = data.get("latitude") or data.get("lat")
+                lon = data.get("longitude") or data.get("lon") or data.get("lng")
+                if lat is not None and lon is not None:
+                    self.lat, self.lon = float(lat), float(lon)
+                    self.gps_status = "GPS (Android): %.5f, %.5f" % (self.lat, self.lon)
+                    found = True
+        except Exception:
+            pass
+
+        if not found:
+            sh = self._get_location_from_shizuku()
+            if sh:
+                self.lat, self.lon = sh
+                self.gps_status = "GPS (Shizuku): %.5f, %.5f" % (self.lat, self.lon)
+                found = True
+
+        if not found:
+            self.gps_status = "GPS недоступен (дефолт)"
+
+        if not self._gps_on:
+            self._start_live_gps()
+
+        if refresh_ui:
+            self._eval_js("window.__updMe && window.__updMe(%.6f, %.6f)" % (self.lat, self.lon))
+            self._safe_refresh()
+
+    def _detect_city_names(self, lat, lon):
+        try:
+            url = (
+                f"https://nominatim.openstreetmap.org/reverse"
+                f"?format=json&lat={lat}&lon={lon}&namedetails=1&accept-language=ru&zoom=10"
+            )
+            req = urllib.request.Request(url, headers={"User-Agent": "DolphyCamMap/1.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            addr = data.get("address") or {}
+            nd = data.get("namedetails") or {}
+            city_ru = str(addr.get("city") or addr.get("town") or addr.get("village") or addr.get("state") or "").strip()
+            city_en = str(nd.get("name:en") or "").strip()
+            if not city_en and city_ru:
+                city_en = translit_ru(city_ru).title()
+            return city_ru, city_en
+        except Exception:
+            return "", ""
+
+    @staticmethod
+    def _dist_m(lat1, lon1, lat2, lon2):
+        dlat = math.radians(lat2 - lat1)
+        dlon = math.radians(lon2 - lon1)
+        a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
+        return int(6371000 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a)))
+
+    # --- Параллельное сканирование ---
+    def start_scan_me(self, *_a):
+        self._start_scan_at(self.lat, self.lon, "вокруг меня")
+
+    def start_scan_area(self, *_a):
+        if self.scanning:
+            return
+        v = self._tp_view
+        try:
+            ok = v is not None and v.isAttachedToWindow() and v.isShown()
+        except Exception:
+            ok = False
+        if not ok:
+            self._start_scan_at(self.lat, self.lon, "вокруг меня")
+            return
+        try:
+            from java import jclass, dynamic_proxy
+            plugin = self
+
+            class _VC(dynamic_proxy(jclass("android.webkit.ValueCallback"))):
+                def onReceiveValue(me, value):
+                    lat, lon = plugin.lat, plugin.lon
+                    try:
+                        raw = json.loads(str(value))
+                        if isinstance(raw, str):
+                            raw = json.loads(raw)
+                        if isinstance(raw, dict) and "lat" in raw and "lon" in raw:
+                            lat, lon = float(raw["lat"]), float(raw["lon"])
+                    except Exception:
+                        pass
+                    plugin._start_scan_at(lat, lon, "в области карты")
+
+            cb = _VC()
+            self._tp_refs = [cb]
+            self._eval_js("window.__getCenter && window.__getCenter()", cb)
+        except Exception:
+            self._start_scan_at(self.lat, self.lon, "вокруг меня")
+
+    def _start_scan_at(self, lat, lon, label):
+        if self.scanning or not self._ready:
+            return
+        self.scanning = True
+        self.selected_idx = -1
+        self.list_limit = 50
+        self.scan_status = "Ищу (%s)..." % label
+        self._safe_refresh()
+        threading.Thread(target=self._scan_worker, args=(lat, lon), daemon=True).start()
+
+    def _scan_worker(self, t_lat, t_lon):
+        found = []
+        errs = []
+        lock = threading.Lock()
+        state = {"city": ""}
+
+        def add_items(items):
+            if items:
+                with lock:
+                    found.extend(items)
+
+        def add_err(msg):
+            with lock:
+                errs.append(msg)
+
+        # 1. OSM Overpass (CCTV + радары + веб-камеры)
+        def w_osm():
+            query = (
+                f"[out:json][timeout:13];("
+                f'node["man_made"="surveillance"](around:{self.radius_m},{t_lat},{t_lon});'
+                f'node["surveillance"](around:{self.radius_m},{t_lat},{t_lon});'
+                f'node["highway"="speed_camera"](around:{self.radius_m},{t_lat},{t_lon});'
+                f'node["contact:webcam"](around:{self.radius_m},{t_lat},{t_lon});'
+                f");out body;"
+            )
+            mirrors = (
+                "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+                "https://overpass.kumi.systems/api/interpreter",
+                "https://overpass-api.de/api/interpreter",
+            )
+            last_e = "timeout"
+            for url in mirrors:
+                try:
+                    req = urllib.request.Request(
+                        url,
+                        data=("data=" + urllib.parse.quote(query)).encode("utf-8"),
+                        headers={"User-Agent": "DolphyCamMap/1.0"}
+                    )
+                    with urllib.request.urlopen(req, timeout=12) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                    out = []
+                    for el in data.get("elements", []):
+                        la, lo = el.get("lat"), el.get("lon")
+                        if la is None or lo is None:
+                            continue
+                        tags = el.get("tags", {})
+                        stream_url = tags.get("contact:webcam") or tags.get("url") or ""
+                        if stream_url:
+                            ctype, is_live = "stream", True
+                            title = tags.get("name") or "Веб-камера (OSM)"
+                        elif tags.get("highway") == "speed_camera":
+                            ctype, is_live = "speed", False
+                            ms = tags.get("maxspeed")
+                            title = "Радар" + (f" ({ms} км/ч)" if ms else "")
+                        else:
+                            ctype, is_live = "cctv", False
+                            title = tags.get("operator") or tags.get("surveillance:type") or tags.get("surveillance:zone") or "Камера CCTV"
+                        out.append({
+                            "lat": float(la), "lon": float(lo), "t": ctype, "live": is_live,
+                            "src": "osm", "name": str(title)[:45], "url": stream_url,
+                            "dist": self._dist_m(t_lat, t_lon, float(la), float(lo))
+                        })
+                    add_items(out)
+                    return
+                except Exception as e:
+                    last_e = fmt_http_err(e)
+            add_err("OSM: " + last_e)
+
+        # 2. Windy Webcams API v3
+        def w_windy():
+            w_key = self.windy_key.strip() or DEFAULT_WINDY_KEY.strip()
+            if not w_key:
+                return
+            try:
+                w_url = (
+                    f"https://api.windy.com/webcams/api/v3/webcams"
+                    f"?nearby={t_lat},{t_lon},{self.windy_km}&include=location,player&limit=30"
+                )
+                req = urllib.request.Request(w_url, headers={"x-windy-api-key": w_key})
+                with urllib.request.urlopen(req, timeout=11) as resp:
+                    wdata = json.loads(resp.read().decode("utf-8"))
+                out = []
+                for cam in wdata.get("webcams", []):
+                    loc = cam.get("location", {})
+                    la, lo = loc.get("latitude"), loc.get("longitude")
+                    if la is None or lo is None:
+                        continue
+                    player = cam.get("player", {})
+                    live_u = player.get("live") or ""
+                    day_u = player.get("day") or ""
+                    is_live = bool(live_u)
+                    if self.only_live and not is_live:
+                        continue
+                    purl = live_u or day_u
+                    if not purl:
+                        continue
+                    out.append({
+                        "lat": float(la), "lon": float(lo), "t": "stream", "live": is_live,
+                        "src": "windy", "name": str(cam.get("title") or "Windy Cam")[:45],
+                        "url": purl, "dist": self._dist_m(t_lat, t_lon, float(la), float(lo))
+                    })
+                add_items(out)
+            except Exception as e:
+                add_err("Windy: " + fmt_http_err(e))
+
+        # 3. YouTube Data API v3 (RU + EN по городу, только в Список)
+        def w_youtube():
+            if not self.yt_key.strip():
+                return
+            try:
+                city_ru, city_en = self._detect_city_names(t_lat, t_lon)
+                state["city"] = city_ru or city_en
+                if not city_ru and not city_en:
+                    return
+
+                queries = []
+                if city_ru:
+                    queries.append(f'"{city_ru}" (камера|веб-камера|онлайн|live)')
+                if city_en and city_en.lower() != city_ru.lower():
+                    queries.append(f'"{city_en}" (cam|webcam|live)')
+
+                seen_vids = set()
+                out = []
+                c_ru_l = city_ru.lower()
+                c_en_l = city_en.lower()
+
+                for q in queries:
+                    params = urllib.parse.urlencode({
+                        "part": "snippet", "type": "video", "eventType": "live",
+                        "q": q, "maxResults": "12", "key": self.yt_key.strip()
+                    })
+                    req = urllib.request.Request("https://www.googleapis.com/youtube/v3/search?" + params)
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        ydata = json.loads(resp.read().decode("utf-8"))
+                    for item in ydata.get("items", []):
+                        vid = (item.get("id") or {}).get("videoId")
+                        if not vid or vid in seen_vids:
+                            continue
+                        snip = item.get("snippet") or {}
+                        title = html.unescape(snip.get("title") or "YouTube Live")
+                        desc = html.unescape(snip.get("description") or "")
+                        blob = (title + " " + desc).lower()
+                        if not ((c_ru_l and c_ru_l in blob) or (c_en_l and c_en_l in blob)):
+                            continue
+                        seen_vids.add(vid)
+                        out.append({
+                            "lat": t_lat, "lon": t_lon, "no_geo": True, "city": state["city"],
+                            "t": "stream", "live": True, "src": "youtube",
+                            "name": "YT: " + title[:42],
+                            "url": f"https://m.youtube.com/watch?v={vid}",
+                            "dist": -1
+                        })
+                add_items(out)
+            except Exception as e:
+                add_err("YT: " + fmt_http_err(e))
+
+        # 4. Narodmon API
+        def w_narodmon():
+            if not self.narodmon_key.strip() or self.only_live:
+                return
+            try:
+                dlat = self.windy_km / 111.0
+                dlon = self.windy_km / (111.0 * max(0.2, math.cos(math.radians(t_lat))))
+                bounds = f"{t_lat - dlat:.4f},{t_lon - dlon:.4f},{t_lat + dlat:.4f},{t_lon + dlon:.4f}"
+                n_url = (
+                    f"https://narodmon.ru/api/mapBounds?bounds={bounds}"
+                    f"&uuid={self.narodmon_uuid}&api_key={urllib.parse.quote(self.narodmon_key.strip())}&lang=ru&limit=30"
+                )
+                req = urllib.request.Request(n_url, headers={"User-Agent": "DolphyCamMap/1.0"})
+                with urllib.request.urlopen(req, timeout=11) as resp:
+                    ndata = json.loads(resp.read().decode("utf-8"))
+                if isinstance(ndata, dict) and ndata.get("errno"):
+                    add_err("NM: err %s" % ndata.get("errno"))
+                    return
+                cams_raw = ndata.get("webcams") or ndata.get("cams") or []
+                out = []
+                for cam in cams_raw:
+                    la, lo = cam.get("lat"), cam.get("lng") or cam.get("lon")
+                    img_u = cam.get("image") or cam.get("url") or ""
+                    if la is None or lo is None or not img_u:
+                        continue
+                    out.append({
+                        "lat": float(la), "lon": float(lo), "t": "stream", "live": False,
+                        "src": "narodmon", "name": "NM: " + str(cam.get("name") or "Камера")[:40],
+                        "url": img_u, "dist": self._dist_m(t_lat, t_lon, float(la), float(lo))
+                    })
+                add_items(out)
+            except Exception as e:
+                add_err("NM: " + fmt_http_err(e))
+
+        # 5. Shodan API (открытые IP-камеры по geo-радиусу)
+        def w_shodan():
+            if not self.shodan_key.strip():
+                return
+            try:
+                q = f"geo:{t_lat:.4f},{t_lon:.4f},{self.windy_km} webcam"
+                params = urllib.parse.urlencode({"key": self.shodan_key.strip(), "query": q})
+                req = urllib.request.Request(
+                    "https://api.shodan.io/shodan/host/search?" + params,
+                    headers={"User-Agent": "DolphyCamMap/1.0"}
+                )
+                with urllib.request.urlopen(req, timeout=11) as resp:
+                    sdata = json.loads(resp.read().decode("utf-8"))
+                out = []
+                for m in (sdata.get("matches") or [])[:25]:
+                    loc = m.get("location") or {}
+                    la, lo = loc.get("latitude"), loc.get("longitude")
+                    ip = m.get("ip_str")
+                    port = m.get("port")
+                    if la is None or lo is None or not ip or not port:
+                        continue
+                    proto = "https" if (m.get("ssl") or port in (443, 8443)) else "http"
+                    title = ((m.get("http") or {}).get("title") or m.get("product") or f"{ip}:{port}")
+                    out.append({
+                        "lat": float(la), "lon": float(lo), "t": "stream", "live": True,
+                        "src": "shodan", "name": "SH: " + str(title).strip()[:40],
+                        "url": f"{proto}://{ip}:{port}",
+                        "dist": self._dist_m(t_lat, t_lon, float(la), float(lo))
+                    })
+                add_items(out)
+            except Exception as e:
+                add_err("Shodan: " + fmt_http_err(e))
+
+        # 6. Свой JSON или M3U-плейлист URL
+        def w_custom():
+            if not self.custom_api_url.strip():
+                return
+            try:
+                cu = self.custom_api_url.strip()
+                cu = cu.replace("{lat}", str(t_lat)).replace("{lon}", str(t_lon))
+                req = urllib.request.Request(cu, headers={"User-Agent": "DolphyCamMap/1.0"})
+                with urllib.request.urlopen(req, timeout=11) as resp:
+                    raw_txt = resp.read().decode("utf-8", errors="replace").strip()
+                out = []
+                if raw_txt.startswith("#EXTM3U"):
+                    cur_title = "M3U Cam"
+                    for line in raw_txt.splitlines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        if line.startswith("#EXTINF"):
+                            parts = line.split(",", 1)
+                            if len(parts) == 2 and parts[1].strip():
+                                cur_title = parts[1].strip()
+                        elif not line.startswith("#") and ("://" in line):
+                            out.append({
+                                "lat": t_lat, "lon": t_lon, "no_geo": True, "city": "Плейлист",
+                                "t": "stream", "live": True, "src": "custom",
+                                "name": cur_title[:45], "url": line, "dist": -1
+                            })
+                            cur_title = "M3U Cam"
+                else:
+                    cdata = json.loads(raw_txt)
+                    items = cdata if isinstance(cdata, list) else (cdata.get("cameras") or cdata.get("items") or [])
+                    for it in items:
+                        if not isinstance(it, dict):
+                            continue
+                        la, lo = it.get("lat"), it.get("lon")
+                        if la is None or lo is None:
+                            continue
+                        url_s = str(it.get("url") or "")
+                        is_live = bool(it.get("live", True))
+                        if self.only_live and url_s and not is_live:
+                            continue
+                        out.append({
+                            "lat": float(la), "lon": float(lo), "src": "custom",
+                            "t": str(it.get("t") or ("stream" if url_s else "cctv")),
+                            "live": is_live, "name": str(it.get("name") or "Custom Cam")[:45],
+                            "url": url_s, "dist": self._dist_m(t_lat, t_lon, float(la), float(lo))
+                        })
+                add_items(out)
+            except Exception as e:
+                add_err("Custom: " + fmt_http_err(e))
+
+        threads = [threading.Thread(target=fn, daemon=True)
+                   for fn in (w_osm, w_windy, w_youtube, w_narodmon, w_shodan, w_custom)]
+        for t in threads:
+            t.start()
+
+        deadline = time.time() + 15.0
+        for t in threads:
+            rem = deadline - time.time()
+            if rem > 0:
+                t.join(timeout=rem)
+
+        if not self._ready:
+            return
+
+        # Дедупликация + приоритет стримам при лимите 300
+        dedup = []
+        seen_keys = set()
+        for c in found:
+            k = self._cam_key(c)
+            if k in seen_keys:
+                continue
+            seen_keys.add(k)
+            dedup.append(c)
+
+        streams = [c for c in dedup if c["t"] == "stream"]
+        others = [c for c in dedup if c["t"] != "stream"]
+        streams.sort(key=lambda x: (1 if x.get("no_geo") else 0, x.get("dist", 999999)))
+        others.sort(key=lambda x: x.get("dist", 999999))
+        merged = streams[:150] + others[:150]
+        merged.sort(key=lambda x: (1 if x.get("no_geo") else 0, x.get("dist", 999999)))
+
+        self.cams = merged
+        self._map_html_cache = ""
+        self.city_name = state["city"] or self.city_name
+        self.scanning = False
+
+        try:
+            self.set_setting("cached_cams", merged)
+        except Exception:
+            pass
+
+        stream_cnt = sum(1 for c in merged if c["t"] == "stream")
+        city_tag = f" ({self.city_name})" if self.city_name else ""
+        if merged:
+            self.scan_status = f"Найдено: {len(merged)} (стримов: {stream_cnt}){city_tag}"
+        elif errs:
+            self.scan_status = "Ошибки: " + "; ".join(errs[:2])
+        else:
+            self.scan_status = f"Камер не найдено{city_tag}"
+
+        self._safe_refresh()
+
+    # --- WebView JS bridge и тап ---
+    def _eval_js(self, js, cb=None):
+        v = self._tp_view
+        if v is None or not self._ready:
+            return
+        try:
+            from java import jclass, dynamic_proxy
+            if self._tp_h is None:
+                self._tp_h = jclass("android.os.Handler")(jclass("android.os.Looper").getMainLooper())
+
+            class _R(dynamic_proxy(jclass("java.lang.Runnable"))):
+                def run(me):
+                    try:
+                        v.evaluateJavascript(js, cb)
+                    except Exception:
+                        pass
+
+            self._js_ref = _R()
+            self._tp_h.post(self._js_ref)
+        except Exception:
+            pass
+
+    def _ensure_tap(self):
+        if self.page != 0 or self.stream_cam is not None or not self._ready:
+            return
+        now = time.time()
+        if now - self._tp_t < 1.0:
+            return
+        self._tp_t = now
+        try:
+            from java import jclass, dynamic_proxy
+            if self._tp_h is None:
+                self._tp_h = jclass("android.os.Handler")(jclass("android.os.Looper").getMainLooper())
+            plugin = self
+
+            class _R(dynamic_proxy(jclass("java.lang.Runnable"))):
+                def run(me):
+                    try:
+                        plugin._attach_tap()
+                    except Exception:
+                        pass
+
+            self._attach_ref = _R()
+            self._tp_h.postDelayed(self._attach_ref, 350)
+        except Exception:
+            pass
+
+    def _attach_tap(self):
+        if not self._ready:
+            return
+        act = self.api.getActivity()
+        if act is None:
+            return
+        v = self._tp_view
+        try:
+            if v is not None and v.isAttachedToWindow() and v.isShown():
+                return
+        except Exception:
+            pass
+        self._tp_view = None
+        from java import jclass, cast
+        VG = jclass("android.view.ViewGroup")
+        WV = jclass("android.webkit.WebView")
+        Cls = jclass("java.lang.Class")
+        VGc = Cls.forName("android.view.ViewGroup")
+        WVc = Cls.forName("android.webkit.WebView")
+        stack = [act.getWindow().getDecorView()]
+        while stack:
+            x = stack.pop()
+            if WVc.isInstance(x):
+                if x.isShown():
+                    self._hook_tap(cast(WV, x))
+                    return
+                continue
+            if VGc.isInstance(x):
+                g = cast(VG, x)
+                for i in range(g.getChildCount()):
+                    stack.append(g.getChildAt(i))
+
+    def _hook_tap(self, wv):
+        from java import jclass, dynamic_proxy
+        plugin = self
+        dens = float(wv.getResources().getDisplayMetrics().density)
+        slop = float(jclass("android.view.ViewConfiguration").get(wv.getContext()).getScaledTouchSlop())
+        st = {"x": 0.0, "y": 0.0, "t": 0.0, "bad": True}
+
+        class _VC(dynamic_proxy(jclass("android.webkit.ValueCallback"))):
+            def onReceiveValue(me, value):
+                try:
+                    plugin._on_hit(value)
+                except Exception:
+                    pass
+
+        class _T(dynamic_proxy(jclass("android.view.View$OnTouchListener"))):
+            def onTouch(me, v, ev):
+                try:
+                    if plugin.page != 0 or plugin.stream_cam is not None:
+                        return False
+                    act = int(ev.getActionMasked())
+                    if act == 0:
+                        st["x"], st["y"], st["t"], st["bad"] = float(ev.getX()), float(ev.getY()), time.time(), False
+                    elif act in (3, 5):
+                        st["bad"] = True
+                    elif act == 2:
+                        if abs(float(ev.getX()) - st["x"]) > slop or abs(float(ev.getY()) - st["y"]) > slop:
+                            st["bad"] = True
+                    elif act == 1 and not st["bad"] and time.time() - st["t"] < 0.35:
+                        cb = _VC()
+                        plugin._tp_refs = [cb]
+                        v.evaluateJavascript("window.__hit && window.__hit(%.1f, %.1f)" % (st["x"] / dens, st["y"] / dens), cb)
+                except Exception:
+                    pass
+                return False
+
+        tch = _T()
+        wv.setOnTouchListener(tch)
+        self._tp_view = wv
+        self._tp_keep = tch
+
+    def _on_hit(self, value):
+        if value is None or not self._ready:
+            return
+        s = str(value).strip()
+        if not s or s in ("null", "undefined"):
+            return
+        idx = json.loads(s)
+        if idx == -2:
+            if self.selected_idx != -1:
+                self.selected_idx = -1
+                self._safe_refresh()
+        elif isinstance(idx, int) and 0 <= idx < len(self.cams):
+            self.selected_idx = idx
+            self._safe_refresh()
+
+    # --- Действия ---
+    def _open_cam(self, cam):
+        if not isinstance(cam, dict):
+            return
+        if cam.get("url"):
+            self._tp_view = None
+            self.stream_cam = cam
+            self.player_full = False
+            self._safe_refresh()
+        else:
+            self._open_geo(cam)
+
+    def _open_geo(self, cam):
+        try:
+            self.api.getAndroid().openUrl("geo:%.6f,%.6f?q=%.6f,%.6f" % (cam["lat"], cam["lon"], cam["lat"], cam["lon"]))
+        except Exception as e:
+            self.toast("Ошибка: " + str(e)[:60])
+
+    def _open_external(self, url):
+        try:
+            self.api.getAndroid().openUrl(url)
+        except Exception as e:
+            self.toast("Ошибка: " + str(e)[:60])
+
+    def _toggle_full(self, *_a):
+        self.player_full = not self.player_full
+        self._safe_refresh()
+
+    def _toggle_rot(self, *_a):
+        self._set_orientation(not self.player_land)
+        self._safe_refresh()
+
+    def _close_player(self, *_a):
+        self._reset_orientation()
+        self.stream_cam = None
+        self.player_full = False
+        self._tp_view = None
+        self._map_html_cache = ""
+        self._safe_refresh()
+
+    def _get_map_html(self):
+        if not self._map_html_cache:
+            payload = json.dumps({
+                "lat": self.lat, "lon": self.lon,
+                "cams": self.cams, "flt": self.map_filter,
+                "sel": self.selected_idx
+            }, ensure_ascii=False)
+            payload = payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+            self._map_html_cache = HTML_HEAD + CAM_MAP_JS.replace("__DATA__", payload) + HTML_TAIL
+        return self._map_html_cache
+
+    def _filtered_cams(self, items, f):
+        if f == "all":
+            return items
+        if f == "live":
+            return [c for c in items if c["t"] == "stream" and c.get("live")]
+        if f == "photo":
+            return [c for c in items if c["t"] == "stream" and not c.get("live")]
+        if f == "speed":
+            return [c for c in items if c["t"] == "speed"]
+        return [c for c in items if c["t"] == "cctv"]
+
+    def _set_page(self, idx):
+        self.page = int(idx)
+        self.selected_idx = -1
+        self._tp_view = None
+        self._map_html_cache = ""
+        self._safe_refresh()
+
+    def _set_map_filter(self, f):
+        self.map_filter = f
+        self.selected_idx = -1
+        self._eval_js("window.__setFilter && window.__setFilter(%s)" % json.dumps(f))
+        self._safe_refresh()
+
+    def _set_list_filter(self, f):
+        self.list_filter = f
+        self.list_limit = 50
+        self._safe_refresh()
+
+    def _load_more(self, *_a):
+        self.list_limit += 50
+        self._safe_refresh()
+
+    def _set_radius(self, val):
+        self.radius_m = int(round(float(val)))
+        self.set_setting("radius_m", self.radius_m)
+        self._safe_refresh()
+
+    def _set_windy_km(self, val):
+        self.windy_km = int(round(float(val)))
+        self.set_setting("windy_km", self.windy_km)
+        self._safe_refresh()
+
+    def _set_only_live(self, val):
+        self.only_live = bool(val)
+        self.set_setting("only_live", self.only_live)
+        self._safe_refresh()
+
+    def _set_windy_key(self, val):
+        self.windy_key = str(val or "")
+        self.set_setting("windy_key", self.windy_key)
+
+    def _set_yt_key(self, val):
+        self.yt_key = str(val or "")
+        self.set_setting("yt_key", self.yt_key)
+
+    def _set_narodmon_key(self, val):
+        self.narodmon_key = str(val or "")
+        self.set_setting("narodmon_key", self.narodmon_key)
+
+    def _set_shodan_key(self, val):
+        self.shodan_key = str(val or "")
+        self.set_setting("shodan_key", self.shodan_key)
+
+    def _set_custom_api(self, val):
+        self.custom_api_url = str(val or "")
+        self.set_setting("custom_api_url", self.custom_api_url)
+
+    def _cam_list_card(self, ui, c):
+        if c.get("no_geo"):
+            icon, tint = "live_tv", "success"
+            sub = "%s · [LIVE]" % (c.get("city") or "Список")
+        elif c["t"] == "stream":
+            icon = "live_tv" if c.get("live") else "photo_camera"
+            tint = "success" if c.get("live") else "primary"
+            sub = "%d м · %s" % (c.get("dist", 0), "[LIVE]" if c.get("live") else "[Фото/Таймлапс]")
+        else:
+            icon = "speed" if c["t"] == "speed" else "videocam"
+            tint = "warning" if c["t"] == "speed" else "error"
+            sub = "%d м · Открыть в картах" % c.get("dist", 0)
+        fav = self._is_fav(c)
+        return ui.card([
+            ui.function_row(title=str(c.get("name") or "Камера"), description=sub, icon=icon, icon_tint=tint,
+                            on_click=lambda *_a, cam=c: self._open_cam(cam)),
+            ui.row([
+                ui.icon_button("star" if fav else "star_border", on_click=lambda *_a, cam=c: self._toggle_fav(cam)),
+                ui.icon_button("content_copy", on_click=lambda *_a, cam=c: self._copy_cam(cam)),
+            ], spacing=4, fill_max_width=False)
+        ], padding=8)
+
+    # --- UI ---
+    def screen_main(self, ui, api, state):
+        try:
+            self.api = api
+            if not self._ready:
+                return ui.scaffold(title="Карта камер", content=ui.text("Загрузка плагина...", "bodyMedium"))
+
+            if self.stream_cam is not None:
+                cam = self.stream_cam
+                fav = self._is_fav(cam)
+                top_actions = [
+                    ui.top_action("star" if fav else "star_border", on_click=lambda *_a, c=cam: self._toggle_fav(c)),
+                    ui.top_action("screen_rotation", on_click=self._toggle_rot),
+                    ui.top_action("fullscreen_exit" if self.player_full else "fullscreen", on_click=self._toggle_full),
+                    ui.top_action("close", on_click=self._close_player)
+                ]
+                if self.player_full:
+                    return ui.scaffold(
+                        title=str(cam.get("name") or "Стрим"),
+                        actions=top_actions,
+                        content=ui.box([
+                            self._build_player_webview(ui, cam, self._player_height_dp())
+                        ], fill_max_size=True)
+                    )
+                return ui.scaffold(
+                    title=str(cam.get("name") or "Стрим"),
+                    actions=top_actions,
+                    content=ui.lazy_column([
+                        ui.card([
+                            self._build_player_webview(ui, cam, 420)
+                        ], padding=2),
+                        ui.row([
+                            ui.button("← Назад", on_click=self._close_player, style="tonal"),
+                            ui.button("Весь экран", on_click=self._toggle_full, style="filled")
+                        ], spacing=8),
+                        ui.row([
+                            ui.button("Копировать", on_click=lambda *_a, c=cam: self._copy_cam(c), style="outlined"),
+                            ui.button("В браузере", on_click=lambda *_a, u=cam["url"]: self._open_external(u), style="text")
+                        ], spacing=8),
+                        ui.spacer(height=80)
+                    ], padding=10, spacing=10, fill_max_size=True)
+                )
+
+            tabs = ui.tabs(
+                ["Карта", "Список", "★ (%d)" % len(self.favorites), "Настройки"],
+                selected=self.page,
+                on_select=self._set_page
+            )
+            body = []
+
+            if self.page == 0:
+                self._ensure_tap()
+                body.append(ui.lazy_row([
+                    ui.chip(lbl, selected=(self.map_filter == key), on_click=lambda *_a, k=key: self._set_map_filter(k))
+                    for key, lbl in FILTERS_LIST
+                ], spacing=6))
+
+                body.append(ui.card([
+                    ui.webview(html=self._get_map_html(), height=420, fill_max_size=False)
+                ], padding=2))
+
+                if 0 <= self.selected_idx < len(self.cams):
+                    c = self.cams[self.selected_idx]
+                    fav = self._is_fav(c)
+                    lbl = ("[LIVE] Прямой эфир" if c.get("live") else "[Фото/Таймлапс]") if c["t"] == "stream" else ("Радар" if c["t"] == "speed" else "Камера CCTV")
+                    btns = []
+                    if c.get("url"):
+                        btns.append(ui.button("Смотреть", on_click=lambda *_a, cam=c: self._open_cam(cam), style="filled"))
+                    btns.append(ui.button("Карты", on_click=lambda *_a, cam=c: self._open_geo(cam), style="tonal"))
+                    btns.append(ui.icon_button("star" if fav else "star_border", on_click=lambda *_a, cam=c: self._toggle_fav(cam)))
+                    btns.append(ui.icon_button("content_copy", on_click=lambda *_a, cam=c: self._copy_cam(cam)))
+                    body.append(ui.card([
+                        ui.text(str(c.get("name") or "Камера"), "titleMedium"),
+                        ui.text("%s · %d м" % (lbl, c.get("dist", 0)), "bodySmall", color="muted"),
+                        ui.row(btns, spacing=6)
+                    ], padding=12))
+
+                body.append(ui.card([
+                    ui.text(self.gps_status, "bodySmall", color="muted"),
+                    ui.text(self.scan_status, "bodyMedium"),
+                    ui.row([
+                        ui.button(
+                            "Поиск..." if self.scanning else "Вокруг меня",
+                            on_click=self.start_scan_me,
+                            enabled=not self.scanning,
+                            style="tonal"
+                        ),
+                        ui.button(
+                            "Поиск..." if self.scanning else "В этой области",
+                            on_click=self.start_scan_area,
+                            enabled=not self.scanning,
+                            style="filled"
+                        )
+                    ], spacing=8)
+                ], padding=12))
+
+            elif self.page == 1:
+                body.append(ui.lazy_row([
+                    ui.chip(lbl, selected=(self.list_filter == key), on_click=lambda *_a, k=key: self._set_list_filter(k))
+                    for key, lbl in FILTERS_LIST
+                ], spacing=8))
+
+                filtered = self._filtered_cams(self.cams, self.list_filter)
+                if not filtered:
+                    body.append(ui.card([ui.text("Пусто. Попробуй другой фильтр или нажми «Сканировать».", "bodyMedium", color="muted")], padding=16))
+                else:
+                    for c in filtered[:self.list_limit]:
+                        body.append(self._cam_list_card(ui, c))
+                    if len(filtered) > self.list_limit:
+                        body.append(ui.button(
+                            "Показать ещё (%d)" % (len(filtered) - self.list_limit),
+                            on_click=self._load_more,
+                            style="tonal",
+                            fill_max_width=True
+                        ))
+
+            elif self.page == 2:
+                if not self.favorites:
+                    body.append(ui.card([
+                        ui.text("Избранное пусто", "titleMedium"),
+                        ui.text("Нажми ☆ на любой камере на карте, в списке или в плеере, чтобы сохранить её здесь.", "bodyMedium", color="muted")
+                    ], padding=16))
+                else:
+                    for c in self.favorites:
+                        body.append(self._cam_list_card(ui, c))
+
+            else:
+                body.append(ui.card([
+                    ui.slider(value=self.radius_m, on_change=self._set_radius, minimum=500, maximum=5000,
+                              title="Радиус OSM (CCTV и радары): %d м" % self.radius_m, steps=8),
+                    ui.spacer(height=8),
+                    ui.slider(value=self.windy_km, on_change=self._set_windy_km, minimum=5, maximum=50,
+                              title="Радиус Windy / Narodmon / Shodan: %d км" % self.windy_km, steps=8),
+                    ui.spacer(height=8),
+                    ui.switch(checked=self.only_live, on_change=self._set_only_live,
+                              title="Только прямой эфир",
+                              subtitle="Скрывать нарезки Windy и снимки Narodmon"),
+                ], padding=16))
+
+                body.append(ui.card([
+                    ui.text("Ключи и источники", "titleMedium"),
+                    ui.text_field(value=self.windy_key, on_change=self._set_windy_key,
+                                  label="Windy Webcams API Key"),
+                    ui.spacer(height=8),
+                    ui.text_field(value=self.yt_key, on_change=self._set_yt_key,
+                                  label="YouTube Data API v3 Key (RU + EN по городу)"),
+                    ui.spacer(height=8),
+                    ui.text_field(value=self.narodmon_key, on_change=self._set_narodmon_key,
+                                  label="Narodmon API Key (narodmon.ru)"),
+                    ui.spacer(height=8),
+                    ui.text_field(value=self.shodan_key, on_change=self._set_shodan_key,
+                                  label="Shodan API Key (geo-поиск, нужен membership)"),
+                    ui.spacer(height=8),
+                    ui.text_field(value=self.custom_api_url, on_change=self._set_custom_api,
+                                  label="Свой JSON или M3U URL (можно {lat} и {lon})"),
+                    ui.text("Ключи, избранное и кэш сохраняются автоматически.", "bodySmall", color="muted")
+                ], padding=16))
+
+            return ui.scaffold(
+                title="Карта камер",
+                actions=[ui.top_action("my_location", on_click=lambda *_a: self.update_gps(True))],
+                content=ui.lazy_column([tabs] + body + [ui.spacer(height=84)], padding=10, spacing=8, fill_max_size=True)
+            )
+        except Exception as e:
+            return ui.scaffold(
+                title="Ошибка",
+                content=ui.column([
+                    ui.text("Сбой интерфейса", "titleMedium", color="error"),
+                    ui.text(str(e)[:250], "bodySmall", color="muted"),
+                    ui.button("Сбросить экран", on_click=lambda *_a: self._set_page(0), style="tonal")
+                ], padding=16, spacing=8)
+            )

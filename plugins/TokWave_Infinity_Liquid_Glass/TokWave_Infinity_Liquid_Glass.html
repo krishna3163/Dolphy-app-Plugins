@@ -1,0 +1,1632 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#06060c">
+<title>TokWave Infinity — Live Video Feed · Liquid Glass</title>
+<meta name="description" content="TokWave: бесконечная лента уникальных открытых видео, Liquid Glass, свайпы, управление воспроизведением, поиск и избранное.">
+<style>
+:root{
+  --bg:#06060c;--text:#fff;
+  --muted:rgba(255,255,255,.62);--muted2:rgba(255,255,255,.4);
+  --accent:#ff315e;--cyan:#20e5db;--violet:#7c5cff;
+  --font:15px;--feed:440px;
+  --r-lg:28px;--r-md:20px;--r-sm:14px;
+  --g-bg:linear-gradient(160deg,rgba(255,255,255,.10) 0%,rgba(255,255,255,.04) 45%,rgba(255,255,255,.02) 100%);
+  --g-bg-strong:linear-gradient(160deg,rgba(255,255,255,.18) 0%,rgba(255,255,255,.07) 50%,rgba(255,255,255,.03) 100%);
+  --g-border:rgba(255,255,255,.14);--g-border-strong:rgba(255,255,255,.26);
+  --g-spec:inset 0 1px 0 0 rgba(255,255,255,.55),inset 0 -1px 0 0 rgba(255,255,255,.04),inset 1px 0 0 0 rgba(255,255,255,.14),inset -1px 0 0 0 rgba(255,255,255,.14);
+  --g-shadow:0 2px 6px rgba(0,0,0,.18),0 20px 50px rgba(0,0,0,.45),0 0 0 1px rgba(0,0,0,.04);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;color:var(--text);font:var(--font)/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Inter,system-ui,sans-serif;background:var(--bg);overflow-x:hidden;min-height:100vh;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+#bgShader{position:fixed;inset:0;width:100vw;height:100vh;z-index:-3;display:block;filter:blur(.5px);transform:scale(1.05)}
+body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");opacity:.045;mix-blend-mode:overlay}
+body::before{content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;background:radial-gradient(120% 90% at 50% 0%,transparent 40%,rgba(0,0,0,.55) 100%)}
+button,input,textarea,select{font:inherit}
+button{cursor:pointer;color:inherit;position:relative}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--cyan);outline-offset:3px;border-radius:8px}
+a{color:var(--cyan)}
+.hidden{display:none!important}
+.muted{color:var(--muted)}
+.ripple{position:absolute;border-radius:50%;background:rgba(255,255,255,.45);transform:scale(0);animation:rippleAnim .65s cubic-bezier(.22,.9,.36,1);pointer-events:none;mix-blend-mode:overlay}
+@keyframes rippleAnim{to{transform:scale(5);opacity:0}}
+.glass{background:var(--g-bg);backdrop-filter:blur(30px) saturate(180%) brightness(1.03);-webkit-backdrop-filter:blur(30px) saturate(180%) brightness(1.03);border:1px solid var(--g-border);box-shadow:var(--g-spec),var(--g-shadow)}
+.glass-strong{background:var(--g-bg-strong);backdrop-filter:blur(44px) saturate(200%) brightness(1.06);-webkit-backdrop-filter:blur(44px) saturate(200%) brightness(1.06);border:1px solid var(--g-border-strong);box-shadow:var(--g-spec),var(--g-shadow)}
+.topbar{position:fixed;z-index:50;top:0;left:0;right:0;height:66px;display:flex;align-items:center;gap:18px;padding:0 22px;background:linear-gradient(180deg,rgba(20,20,32,.7) 0%,rgba(20,20,32,.35) 100%);backdrop-filter:blur(30px) saturate(180%);-webkit-backdrop-filter:blur(30px) saturate(180%);border-bottom:1px solid rgba(255,255,255,.09);box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 8px 32px rgba(0,0,0,.35)}
+.brand{font-size:25px;font-weight:900;letter-spacing:-1.2px;white-space:nowrap;position:relative}
+.brand b{background:linear-gradient(110deg,#ff315e 0%,#ff6b8a 25%,#7c5cff 50%,#20e5db 75%,#ff315e 100%);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:brandShift 8s ease-in-out infinite;filter:drop-shadow(0 0 14px rgba(255,49,94,.45))}
+@keyframes brandShift{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
+.top-search{display:flex;align-items:center;flex:1;max-width:440px;margin:auto;gap:8px;padding:0 16px;border-radius:30px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);box-shadow:inset 0 1px 0 rgba(255,255,255,.14);transition:.25s cubic-bezier(.4,0,.2,1)}
+.top-search:focus-within{background:rgba(255,255,255,.13);border-color:rgba(32,229,219,.55);box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 0 0 4px rgba(32,229,219,.14)}
+.top-search input{border:0;background:none;color:var(--text);outline:0;width:100%;padding:11px 2px}
+.top-search input::placeholder{color:var(--muted2)}
+.top-actions{display:flex;gap:8px}
+.iconbtn{border:1px solid rgba(255,255,255,.1);background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.03));backdrop-filter:blur(18px) saturate(180%);-webkit-backdrop-filter:blur(18px) saturate(180%);border-radius:14px;min-width:42px;min-height:42px;display:grid;place-items:center;font-size:19px;box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 4px 12px rgba(0,0,0,.2);transition:.2s cubic-bezier(.4,0,.2,1)}
+.iconbtn:hover{background:rgba(255,255,255,.16);transform:translateY(-1px)}
+.iconbtn:active{transform:translateY(0) scale(.97)}
+.primary{border:0;padding:12px 20px;border-radius:14px;font-weight:750;background:linear-gradient(160deg,#ff4a72 0%,#ff1d4e 55%,#c2185b 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -1px 0 rgba(0,0,0,.15),0 8px 24px rgba(255,49,94,.35),0 0 30px rgba(255,49,94,.15);transition:.2s cubic-bezier(.4,0,.2,1)}
+.primary:hover{filter:brightness(1.1);transform:translateY(-1px);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 12px 32px rgba(255,49,94,.5),0 0 40px rgba(255,49,94,.25)}
+.primary:active{transform:translateY(0) scale(.98)}
+.secondary{border:1px solid rgba(255,255,255,.16);background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.03));padding:10px 16px;border-radius:14px;backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 4px 12px rgba(0,0,0,.2);transition:.2s}
+.secondary:hover{background:rgba(255,255,255,.16);transform:translateY(-1px)}
+.sidebar{position:fixed;top:66px;bottom:0;left:0;width:232px;padding:22px 12px;overflow:auto;background:linear-gradient(180deg,rgba(20,20,32,.42),rgba(20,20,32,.28));backdrop-filter:blur(28px) saturate(170%);-webkit-backdrop-filter:blur(28px) saturate(170%);border-right:1px solid rgba(255,255,255,.08);box-shadow:inset -1px 0 0 rgba(255,255,255,.04)}
+.navbtn{display:flex;gap:14px;align-items:center;width:100%;border:0;background:transparent;text-align:left;padding:13px 15px;border-radius:14px;font-weight:650;transition:.22s cubic-bezier(.4,0,.2,1);position:relative;overflow:hidden}
+.navbtn:hover{background:rgba(255,255,255,.08)}
+.navbtn.active{background:linear-gradient(160deg,rgba(255,49,94,.32),rgba(124,92,255,.22));box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 -1px 0 rgba(0,0,0,.1),0 6px 20px rgba(255,49,94,.18);color:#fff}
+.navbtn.active::after{content:"";position:absolute;left:0;top:20%;bottom:20%;width:3px;border-radius:3px;background:linear-gradient(180deg,#ff315e,#7c5cff);box-shadow:0 0 10px rgba(255,49,94,.6)}
+.navbtn .symbol{font-size:22px;width:25px;text-align:center;filter:drop-shadow(0 1px 2px rgba(0,0,0,.3))}
+.sidefoot{border-top:1px solid rgba(255,255,255,.08);margin-top:20px;padding:16px 12px;color:var(--muted2);font-size:12px;line-height:1.55}
+.content{margin:66px 0 0 232px;min-height:calc(100vh - 66px)}
+.feed-tabs{position:sticky;top:66px;z-index:20;display:flex;justify-content:center;gap:6px;padding:14px 12px;background:linear-gradient(180deg,rgba(6,6,12,.85) 0%,rgba(6,6,12,.4) 70%,transparent 100%);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.tab{border:1px solid transparent;background:transparent;color:var(--muted);padding:10px 22px;border-radius:30px;font-weight:750;transition:.28s cubic-bezier(.4,0,.2,1)}
+.tab:hover{color:#fff}
+.tab.active{background:linear-gradient(160deg,rgba(255,255,255,.2),rgba(255,255,255,.06));color:#fff;border-color:rgba(255,255,255,.18);backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 4px 16px rgba(0,0,0,.3)}
+.feed{display:flex;flex-direction:column;align-items:center;gap:28px;padding:4px 14px 90px}
+.video-row{display:flex;align-items:end;gap:14px;max-width:100%}
+.video-shell{position:relative;width:min(var(--feed),calc(100vw - 340px));height:min(760px,calc(100dvh - 170px));min-height:410px;border-radius:var(--r-lg);background:#0a0a12;overflow:hidden;isolation:isolate;border:1px solid rgba(255,255,255,.13);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 0 0 1px rgba(255,255,255,.03),0 30px 80px rgba(0,0,0,.6),0 0 60px -30px rgba(255,49,94,.35);transition:box-shadow .4s ease}
+.video-shell[data-playing="1"]{box-shadow:inset 0 1px 0 rgba(255,255,255,.4),inset 0 0 0 1px rgba(255,255,255,.05),0 30px 80px rgba(0,0,0,.6),0 0 40px rgba(255,49,94,.35),0 0 80px rgba(124,92,255,.2)}
+.video-shell::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:2;border-radius:inherit;background:radial-gradient(500px circle at var(--mx,50%) var(--my,0%),rgba(255,255,255,.14),transparent 45%);opacity:0;transition:opacity .35s ease;mix-blend-mode:overlay}
+.video-shell:hover::before{opacity:1}
+.video-shell::after{content:"";position:absolute;inset:38% 0 0;pointer-events:none;z-index:2;background:linear-gradient(transparent 0%,rgba(0,0,0,.55) 55%,rgba(0,0,0,.92) 100%)}
+.video-shell video{width:100%;height:100%;object-fit:cover;display:block;background:#0a0a12;transition:filter .3s ease;position:relative;z-index:1}
+.video-shell.fit-contain video{object-fit:contain}
+.video-shell .placeholder{position:absolute;inset:0;display:grid;place-items:center;text-align:center;background:radial-gradient(circle at 25% 15%,#4a274c,#15151f 60%,#090910);padding:40px;color:#ddd;z-index:0}
+.placeholder strong{font-size:54px;display:block}
+.video-top{position:absolute;z-index:4;top:14px;left:14px;right:14px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.pill{background:linear-gradient(160deg,rgba(255,255,255,.18),rgba(255,255,255,.05));border:1px solid rgba(255,255,255,.22);border-radius:100px;padding:6px 12px;font-size:12px;font-weight:600;backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 4px 12px rgba(0,0,0,.3)}
+.video-bottom{position:absolute;z-index:4;left:18px;bottom:16px;right:18px}
+.author{display:flex;align-items:center;gap:9px;font-weight:800}
+.avatar{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;flex-shrink:0;font-size:21px;background:linear-gradient(140deg,var(--cyan),var(--accent));border:2px solid rgba(255,255,255,.55);box-shadow:0 6px 20px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.6),0 0 20px rgba(32,229,219,.25)}
+.follow{border:1px solid rgba(255,255,255,.35);background:linear-gradient(160deg,rgba(255,255,255,.22),rgba(255,255,255,.08));backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);border-radius:11px;padding:7px 13px;font-size:12px;font-weight:750;box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 4px 14px rgba(0,0,0,.3);transition:.2s}
+.follow:hover{background:rgba(255,255,255,.3);transform:translateY(-1px)}
+.author-name{cursor:pointer;transition:opacity .2s}
+.author-name:hover{opacity:.85;text-decoration:underline}
+.description{margin:10px 0 6px;max-height:65px;overflow:auto;text-shadow:0 1px 3px rgba(0,0,0,.6);line-height:1.4}
+.music{font-size:13px;color:rgba(255,255,255,.85);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.progress{-webkit-appearance:none;appearance:none;width:100%;height:5px;border-radius:10px;cursor:pointer;margin:14px 0 4px;background:linear-gradient(90deg,var(--accent) 0%,var(--accent) var(--p,0%),rgba(255,255,255,.18) var(--p,0%),rgba(255,255,255,.18) 100%);box-shadow:inset 0 1px 2px rgba(0,0,0,.4);outline:none}
+.progress::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px rgba(255,255,255,.2),0 2px 8px rgba(0,0,0,.6);cursor:pointer;transition:transform .15s}
+.progress::-webkit-slider-thumb:hover{transform:scale(1.25)}
+.progress::-moz-range-thumb{width:14px;height:14px;border:0;border-radius:50%;background:#fff;box-shadow:0 0 0 3px rgba(255,255,255,.2),0 2px 8px rgba(0,0,0,.6);cursor:pointer}
+.time{font-size:11px;color:rgba(255,255,255,.9);display:flex;justify-content:space-between;letter-spacing:.3px}
+.controls{display:flex;gap:6px;justify-content:space-between;margin-top:8px;align-items:center;flex-wrap:wrap}
+.controls button{background:linear-gradient(160deg,rgba(0,0,0,.5),rgba(0,0,0,.32));border:1px solid rgba(255,255,255,.2);border-radius:11px;padding:7px 11px;font-size:13px;font-weight:600;backdrop-filter:blur(18px) saturate(180%);-webkit-backdrop-filter:blur(18px) saturate(180%);box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 4px 12px rgba(0,0,0,.3);transition:.2s}
+.controls button:hover{background:rgba(255,255,255,.22);transform:translateY(-1px)}
+.controls button:active{transform:translateY(0) scale(.96)}
+.volume{-webkit-appearance:none;appearance:none;width:68px;height:4px;border-radius:4px;background:rgba(255,255,255,.25);cursor:pointer;accent-color:var(--cyan)}
+.volume::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.5)}
+.actions{display:flex;flex-direction:column;gap:18px;align-items:center;padding-bottom:22px}
+.action{display:flex;align-items:center;flex-direction:column;gap:5px;border:0;background:none;font-weight:700;font-size:12px;min-width:58px;transition:.22s cubic-bezier(.4,0,.2,1)}
+.action .bubble{width:52px;height:52px;display:grid;place-items:center;border-radius:50%;font-size:24px;background:linear-gradient(160deg,rgba(255,255,255,.14),rgba(255,255,255,.04));border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);box-shadow:inset 0 1px 0 rgba(255,255,255,.4),inset 0 -1px 0 rgba(0,0,0,.1),0 8px 24px rgba(0,0,0,.4);transition:transform .22s cubic-bezier(.4,0,.2,1),background .22s}
+.action:hover .bubble{transform:scale(1.08) translateY(-2px)}
+.action:active .bubble{transform:scale(.95)}
+.action.active .bubble{color:#fff;background:linear-gradient(160deg,rgba(255,49,94,.85),rgba(255,49,94,.45));box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 8px 24px rgba(255,49,94,.55),0 0 30px rgba(255,49,94,.35)}
+.action.pop .bubble{animation:pop .4s cubic-bezier(.34,1.56,.64,1)}
+@keyframes pop{0%{transform:scale(1)}50%{transform:scale(1.4)}100%{transform:scale(1)}}
+.section{max-width:1040px;margin:0 auto;padding:32px 24px}
+.section h1{font-size:32px;margin:0 0 10px;letter-spacing:-.7px;font-weight:800}
+.section h2{font-size:20px;margin:24px 0 12px;letter-spacing:-.3px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px;margin-top:22px}
+.tile{border-radius:22px;overflow:hidden;text-align:left;padding:0;border:1px solid rgba(255,255,255,.13);background:var(--g-bg);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);box-shadow:var(--g-spec),0 8px 28px rgba(0,0,0,.35);transition:.3s cubic-bezier(.4,0,.2,1)}
+.tile:hover{transform:translateY(-5px);border-color:rgba(255,255,255,.28);box-shadow:var(--g-spec),0 20px 50px rgba(0,0,0,.5),0 0 30px -10px rgba(255,49,94,.3)}
+.tile-cover{height:220px;display:grid;place-items:center;font-size:55px;background:linear-gradient(130deg,#432448,#142a39);position:relative;overflow:hidden}
+.tile-cover::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 30% 20%,rgba(255,255,255,.15),transparent 60%)}
+.tile-body{padding:14px}
+.tile small{color:var(--muted)}
+.chiprow{display:flex;flex-wrap:wrap;gap:9px;margin:20px 0}
+.chip{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.16);border-radius:100px;padding:9px 15px;font-weight:600;font-size:13px;backdrop-filter:blur(18px) saturate(180%);-webkit-backdrop-filter:blur(18px) saturate(180%);box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 3px 10px rgba(0,0,0,.2);transition:.22s}
+.chip:hover{background:rgba(255,255,255,.16);transform:translateY(-1px)}
+.chip.active{color:#fff;border-color:rgba(255,49,94,.6);background:linear-gradient(160deg,rgba(255,49,94,.35),rgba(124,92,255,.28));box-shadow:inset 0 1px 0 rgba(255,255,255,.4),0 4px 20px rgba(255,49,94,.3)}
+.formfield{display:flex;flex-direction:column;gap:8px;margin:14px 0}
+.formfield input,.formfield textarea,.formfield select{width:100%;padding:13px 14px;color:var(--text);border-radius:14px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:inset 0 1px 0 rgba(255,255,255,.14);transition:.22s;color-scheme:dark}
+.formfield input:focus,.formfield textarea:focus,.formfield select:focus{background:rgba(255,255,255,.12);border-color:rgba(32,229,219,.5);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),0 0 0 4px rgba(32,229,219,.12);outline:0}
+.formfield input[type=checkbox]{width:auto}
+.panel{background:var(--g-bg);border:1px solid rgba(255,255,255,.13);backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);padding:22px;border-radius:24px;margin:18px 0;box-shadow:var(--g-spec),0 14px 44px rgba(0,0,0,.35);position:relative}
+.modal-back{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:12px;background:rgba(0,0,0,.55);backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);animation:modalFade .25s ease}
+@keyframes modalFade{from{opacity:0}to{opacity:1}}
+.modal{width:min(560px,100%);max-height:min(86dvh,820px);overflow:auto;padding:26px;background:linear-gradient(160deg,rgba(44,44,64,.9),rgba(22,22,38,.92));backdrop-filter:blur(44px) saturate(200%);-webkit-backdrop-filter:blur(44px) saturate(200%);border:1px solid rgba(255,255,255,.2);border-radius:28px;box-shadow:inset 0 1px 0 rgba(255,255,255,.4),inset 0 -1px 0 rgba(255,255,255,.05),0 30px 100px rgba(0,0,0,.75);animation:modalPop .35s cubic-bezier(.34,1.4,.64,1)}
+@keyframes modalPop{from{transform:scale(.9) translateY(20px);opacity:0}to{transform:scale(1) translateY(0);opacity:1}}
+.modalhead{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.modalhead h2{margin:0;font-size:20px;letter-spacing:-.3px}
+.comment{padding:13px 0;border-bottom:1px solid rgba(255,255,255,.07);overflow-wrap:anywhere}
+.comment small{color:var(--muted2)}
+.toast-root{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;width:min(92vw,520px)}
+.toast{pointer-events:auto;display:flex;align-items:center;gap:12px;background:linear-gradient(160deg,rgba(60,60,82,.85),rgba(28,28,44,.85));backdrop-filter:blur(30px) saturate(200%);-webkit-backdrop-filter:blur(30px) saturate(200%);border:1px solid rgba(255,255,255,.22);padding:13px 20px;border-radius:16px;text-align:left;font-size:14px;box-shadow:inset 0 1px 0 rgba(255,255,255,.4),0 12px 40px rgba(0,0,0,.5);opacity:0;transform:translateY(24px) scale(.94);transition:.35s cubic-bezier(.34,1.4,.64,1);width:100%}
+.toast.show{opacity:1;transform:translateY(0) scale(1)}
+.toast-action{border:1px solid rgba(32,229,219,.5);color:#fff;background:rgba(32,229,219,.18);padding:6px 12px;border-radius:10px;font-weight:700;white-space:nowrap;transition:.2s}
+.toast-action:hover{background:rgba(32,229,219,.3)}
+.empty{text-align:center;padding:60px 20px;color:var(--muted)}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.statgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.stat{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.14);padding:16px;border-radius:16px;text-align:center;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}
+.stat strong{display:block;font-size:24px;letter-spacing:-.5px}
+.setting{display:flex;justify-content:space-between;align-items:center;gap:16px;border-bottom:1px solid rgba(255,255,255,.07);padding:15px 0}
+.setting:last-child{border-bottom:0}
+.setting select{background:rgba(255,255,255,.08);color:var(--text);border:1px solid rgba(255,255,255,.14);padding:9px 12px;border-radius:10px;backdrop-filter:blur(14px);color-scheme:dark}
+.setting input[type=checkbox]{width:46px;height:26px;appearance:none;background:rgba(255,255,255,.14);border-radius:30px;position:relative;transition:.28s cubic-bezier(.4,0,.2,1);cursor:pointer;border:1px solid rgba(255,255,255,.18);box-shadow:inset 0 1px 0 rgba(255,255,255,.15)}
+.setting input[type=checkbox]:checked{background:linear-gradient(160deg,var(--accent),var(--violet));box-shadow:inset 0 1px 0 rgba(255,255,255,.4),0 0 20px rgba(255,49,94,.4)}
+.setting input[type=checkbox]::before{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;background:#fff;border-radius:50%;transition:.28s cubic-bezier(.34,1.4,.64,1);box-shadow:0 2px 6px rgba(0,0,0,.35)}
+.setting input[type=checkbox]:checked::before{left:22px}
+.kbd{font-family:ui-monospace,monospace;background:rgba(255,255,255,.09);padding:3px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.14);font-size:12px}
+.featurelist{columns:2;column-gap:28px;padding-left:24px}
+.featurelist li{break-inside:avoid;padding:4px 0;color:var(--muted)}
+.uploadzone{border:2px dashed rgba(255,255,255,.28);border-radius:22px;padding:28px;text-align:center;background:rgba(255,255,255,.03);transition:.25s}
+.uploadzone:hover{border-color:rgba(32,229,219,.5);background:rgba(32,229,219,.04)}
+.bottomnav{display:none}
+.scrollbar-top{position:fixed;top:0;left:0;height:3px;z-index:100;width:0;background:linear-gradient(90deg,#ff315e,#7c5cff,#20e5db);box-shadow:0 0 14px rgba(255,49,94,.7);transition:width .1s}
+.backtop{position:fixed;bottom:22px;right:22px;z-index:70;width:52px;height:52px;border-radius:50%;font-size:22px;background:linear-gradient(160deg,rgba(255,255,255,.2),rgba(255,255,255,.06));backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);border:1px solid rgba(255,255,255,.22);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 12px 32px rgba(0,0,0,.45);display:grid;place-items:center;transition:.28s cubic-bezier(.4,0,.2,1)}
+.backtop:hover{transform:translateY(-4px) scale(1.05);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 16px 40px rgba(0,0,0,.5),0 0 30px rgba(255,49,94,.3)}
+.skip-link{position:absolute;left:-999px;top:8px;z-index:999;background:#fff;color:#000;padding:8px 16px;border-radius:8px;font-weight:700}
+.skip-link:focus{left:8px}
+.skeleton-card{width:min(var(--feed),calc(100vw - 340px));height:260px;border-radius:28px;margin:0 auto;background:linear-gradient(90deg,rgba(255,255,255,.04),rgba(255,255,255,.12),rgba(255,255,255,.04));background-size:200% 100%;animation:shimmer 1.4s linear infinite}
+@keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.confetti{position:fixed;top:-10px;width:8px;height:14px;border-radius:2px;z-index:300;pointer-events:none;animation:fall 1.8s cubic-bezier(.3,.6,.7,1) forwards}
+@keyframes fall{0%{transform:translateY(0) rotate(0);opacity:1}100%{transform:translateY(110vh) rotate(720deg);opacity:0}}
+.light{--bg:#eef0f6;--text:#101018;--muted:rgba(0,0,0,.6);--muted2:rgba(0,0,0,.4)}
+.light::before{background:radial-gradient(120% 90% at 50% 0%,transparent 40%,rgba(180,180,200,.5) 100%)}
+.light #bgShader{opacity:.55}
+.light .topbar{background:linear-gradient(180deg,rgba(255,255,255,.75),rgba(255,255,255,.45));border-bottom-color:rgba(0,0,0,.08)}
+.light .sidebar{background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,.35));border-right-color:rgba(0,0,0,.08)}
+.light .top-search{background:rgba(0,0,0,.06);border-color:rgba(0,0,0,.1)}
+.light .top-search input{color:#111}
+.light .iconbtn{background:rgba(0,0,0,.05);border-color:rgba(0,0,0,.08)}
+.light .navbtn:hover{background:rgba(0,0,0,.06)}
+.light .video-shell,.light .video-shell button,.light .pill{color:#fff}
+.light .modal{background:linear-gradient(160deg,rgba(255,255,255,.95),rgba(240,240,248,.95));color:#101018}
+.light .modal input,.light .modal textarea,.light .modal select{color:#101018;background:rgba(0,0,0,.05)}
+.light .panel,.light .tile,.light .chip,.light .stat{color:#101018}
+.light .formfield input,.light .formfield textarea,.light .formfield select{color:#101018;background:rgba(0,0,0,.05);color-scheme:light}
+.light .setting select{color:#101018;background:rgba(0,0,0,.05);color-scheme:light}
+.compact{--feed:380px}
+.reduced *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+@media(max-width:900px){
+  .sidebar{width:72px}
+  .navbtn{justify-content:center}
+  .navbtn .navtext,.sidefoot{display:none}
+  .content{margin-left:72px}
+  .video-shell{width:min(460px,calc(100vw - 180px))}
+  .topbar{padding:0 12px}
+  .top-search{max-width:300px}
+}
+@media(max-width:600px){
+  .topbar{height:54px;padding:0 12px}
+  .brand{font-size:21px}
+  .top-search{display:none}
+  .top-actions{margin-left:auto}
+  .top-actions .hide-mobile{display:none}
+  .sidebar{display:none}
+  .content{margin:54px 0 72px}
+  .feed-tabs{top:54px;padding:8px}
+  .feed{gap:14px;padding:0 3px 30px}
+  .video-row{gap:3px}
+  .video-shell{width:calc(100vw - 66px);height:calc(100dvh - 170px);min-height:340px;border-radius:18px}
+  .actions{gap:10px;padding-bottom:14px}
+  .action{min-width:48px;font-size:10px}
+  .action .bubble{width:44px;height:44px;font-size:21px}
+  .video-bottom{left:10px;right:10px;bottom:10px}
+  .description{font-size:13px}
+  .controls button{padding:5px 8px;font-size:12px}
+  .volume{display:none}
+  .bottomnav{position:fixed;z-index:60;bottom:0;left:0;right:0;height:66px;padding-bottom:env(safe-area-inset-bottom);display:flex;justify-content:space-around;background:linear-gradient(180deg,rgba(20,20,32,.7),rgba(20,20,32,.92));backdrop-filter:blur(30px) saturate(180%);-webkit-backdrop-filter:blur(30px) saturate(180%);border-top:1px solid rgba(255,255,255,.12);box-shadow:0 -8px 32px rgba(0,0,0,.4)}
+  .bottomnav button{background:none;border:0;color:#fff;display:grid;place-items:center;font-size:11px;gap:1px;padding:8px 12px;border-radius:14px;transition:.2s}
+  .bottomnav button.active{color:var(--accent)}
+  .bottomnav button.active span{filter:drop-shadow(0 0 8px rgba(255,49,94,.6))}
+  .bottomnav span{font-size:22px}
+  .featurelist{columns:1}
+  .section{padding:22px 14px}
+  .statgrid{gap:6px}
+  .stat{padding:11px 3px}
+  .stat strong{font-size:19px}
+  .backtop{bottom:84px;right:14px;width:44px;height:44px}
+  .tile-cover{height:170px}
+  .toast-root{bottom:80px}
+  .modal{padding:20px}
+}
+
+/* ==============================================================
+   TokWave Infinity — visual pass: optical glass, cinematic feed,
+   safe-area-aware mobile layout, real buffering states.
+   ============================================================== */
+:root{--glass-blur:26px;scrollbar-color:rgba(255,255,255,.24) transparent}
+.brand-infinity{font-size:12px;position:absolute;top:-2px;margin-left:5px;color:var(--cyan);text-shadow:0 0 12px rgba(32,229,219,.7)}
+.topbar{background:linear-gradient(180deg,rgba(20,18,35,.78),rgba(12,12,22,.43));border-bottom:1px solid rgba(255,255,255,.15)}
+.topbar:after{content:'';position:absolute;left:14%;right:14%;bottom:0;height:1px;background:linear-gradient(90deg,transparent,rgba(255,255,255,.28),transparent);pointer-events:none}
+.primary,.iconbtn,.tab,.secondary,.bubble,.follow{touch-action:manipulation}
+.feed{scroll-snap-type:y proximity;overscroll-behavior-y:contain;gap:28px}
+.video-row{scroll-snap-align:center;scroll-margin-top:95px;contain:layout style;position:relative}
+.video-shell{background:radial-gradient(ellipse at 20% 10%,#2b244b,#080910 70%);border-radius:30px;border:1px solid rgba(255,255,255,.22);box-shadow:inset 0 1px rgba(255,255,255,.48),0 22px 80px rgba(0,0,0,.66),0 0 0 1px rgba(255,255,255,.035)}
+.video-shell::before{z-index:3}
+.video-shell::after{background:linear-gradient(180deg,rgba(0,0,0,.22) 0%,transparent 28%,rgba(0,0,0,.05) 40%,rgba(0,0,0,.84) 100%)}
+.video-shell video{object-position:center;background:radial-gradient(circle at 50% 40%,#2a2944,#090910);cursor:pointer}
+.video-top{align-items:flex-start;flex-wrap:wrap}
+.video-bottom{bottom:14px}
+.video-bottom .author{font-size:15px;text-shadow:0 2px 9px #000}
+.video-bottom .description{font-size:14px;max-height:84px;line-height:1.4}
+.video-bottom .controls{gap:5px}
+.video-bottom .controls button{border-color:rgba(255,255,255,.17);border-radius:10px;background:rgba(20,20,30,.44)}
+.pill{background:rgba(42,42,57,.42);font-weight:750;border-color:rgba(255,255,255,.18)}
+.verified-source{font-weight:800;color:#b8fff2;border:1px solid rgba(32,229,219,.3)}
+.source-credit{display:block;margin:4px 0 3px;color:rgba(228,249,255,.83);font-size:10.5px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-decoration:none;text-shadow:0 1px 4px #000}
+.source-credit:hover{text-decoration:underline;color:#fff}
+.feed-status{position:relative;z-index:19;margin:-2px auto 12px;padding:0 14px;display:flex;justify-content:center;align-items:center;gap:10px;flex-wrap:wrap}
+.feed-status small{color:rgba(255,255,255,.52);font-size:11px}
+.status-pill{background:rgba(14,16,28,.44);border:1px solid rgba(255,255,255,.14);color:#c9fff8;border-radius:100px;padding:7px 13px;font-size:11px;font-weight:700;backdrop-filter:blur(20px);box-shadow:inset 0 1px rgba(255,255,255,.25)}
+.status-pill[data-status=offline]{color:#ffbdc6;border-color:rgba(255,136,155,.25)}
+.status-refresh{border:1px solid rgba(255,255,255,.15);width:29px;height:29px;border-radius:100px;background:rgba(255,255,255,.08);font-size:20px;display:grid;place-items:center}
+.feed-sentinel{width:min(420px,90vw);padding:32px 12px 52px;display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center;color:rgba(255,255,255,.72);font-size:13px;scroll-snap-align:none}
+.loader-ring{width:28px;height:28px;border-radius:50%;border:3px solid rgba(255,255,255,.1);border-top-color:var(--cyan);border-right-color:var(--violet);animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.loading-line{position:absolute;z-index:8;top:0;left:0;right:0;height:2px;opacity:0;pointer-events:none;background:linear-gradient(90deg,transparent,var(--cyan),var(--accent),transparent);background-size:200% 100%;animation:lineSlide 1.2s linear infinite}
+@keyframes lineSlide{from{background-position:200% 0}to{background-position:-200% 0}}
+.video-shell.buffering .loading-line{opacity:1}
+.center-play{position:absolute;z-index:5;top:45%;left:50%;transform:translate(-50%,-50%) scale(1);display:grid;place-items:center;width:74px;height:74px;border-radius:24px;background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.25);box-shadow:inset 0 1px rgba(255,255,255,.5),0 10px 45px rgba(0,0,0,.4);backdrop-filter:blur(19px);font-size:27px;pointer-events:none;opacity:0;transition:opacity .18s ease}
+.video-shell:hover:not([data-playing="1"]) .center-play{opacity:.8}
+.video-error{position:absolute;inset:25% 8% auto;z-index:12;padding:22px 16px;border-radius:20px;display:flex;flex-wrap:wrap;gap:10px;justify-content:center;text-align:center}
+.video-error strong{width:100%;font-size:16px}
+.video-error small{width:100%;font-size:12px;opacity:.8}
+.video-error .secondary{font-size:12px;padding:8px 12px}
+.video-shell:has(.video-error) .loading-line{display:none}
+.action .bubble{border-radius:19px;transform:rotate(-5deg);background:linear-gradient(135deg,rgba(255,255,255,.2),rgba(255,255,255,.04));box-shadow:inset 1px 1px rgba(255,255,255,.35),inset -1px -2px rgba(0,0,0,.15),0 12px 30px rgba(0,0,0,.42)}
+.action:hover .bubble{transform:translateY(-4px) rotate(0) scale(1.07)}
+.action.active .bubble{transform:rotate(0)}
+.tile-cover{background-size:cover;background-position:center}
+#feedTopSpacer{flex-shrink:0;width:1px}
+@media(max-width:600px){
+  .topbar{background:linear-gradient(180deg,rgba(8,7,17,.9),rgba(12,10,23,.55));height:55px}
+  .content{margin-top:55px;margin-bottom:64px}
+  .feed-tabs{top:55px;background:linear-gradient(180deg,rgba(10,9,20,.82),rgba(10,9,20,.33));padding:7px}
+  .tab{padding:8px 20px;font-size:13px}
+  .feed-status{margin:0 auto 5px;gap:7px;padding:0 8px}
+  .feed-status small{display:none}
+  .feed{gap:14px;padding:0 2px 18px;scroll-snap-type:y mandatory}
+  .video-row{gap:2px;scroll-margin-top:105px}
+  .video-shell{width:calc(100vw - 58px);height:calc(100dvh - 238px);min-height:340px;border-radius:19px}
+  .actions{padding-bottom:16px;gap:9px}
+  .action{min-width:50px;font-size:10px}
+  .action .bubble{width:42px;height:42px;font-size:22px;border-radius:16px}
+  .author{gap:6px}.avatar{width:34px;height:34px;font-size:17px}
+  .follow{padding:5px 8px;font-size:10px;max-width:100px}
+  .video-bottom{left:10px;right:10px;bottom:11px}
+  .video-bottom .description{max-height:62px;font-size:12px}
+  .video-bottom .controls button{font-size:12px;padding:6px 7px}
+  .video-bottom .controls{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .video-bottom .controls::-webkit-scrollbar{display:none}
+  .pill{font-size:10px;padding:5px 9px}
+  .source-credit{font-size:10px}
+  .feed-sentinel{padding:25px 10px 40px}
+  .bottomnav{height:calc(64px + env(safe-area-inset-bottom));background:linear-gradient(180deg,rgba(22,19,37,.76),rgba(9,9,18,.97))}
+  .backtop{bottom:90px}
+  .top-actions{gap:5px}
+  .top-actions .iconbtn{min-width:38px;min-height:38px}
+  #refreshFeed{font-size:21px}
+}
+@media (max-width:380px){.video-shell{width:calc(100vw - 55px)}.action .bubble{width:39px;height:39px}.follow{padding:4px 5px}}
+@media (prefers-reduced-motion:reduce){.loader-ring,.loading-line{animation:none}.video-row{scroll-snap-align:none}}
+
+</style>
+</head>
+<body>
+<canvas id="bgShader"></canvas>
+<a href="#view" class="skip-link">Перейти к содержимому</a>
+<div class="scrollbar-top" id="scrollbarTop"></div>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">Tok<b>Wave</b><sup class="brand-infinity">∞</sup></div>
+    <label class="top-search">⌕ <input id="search" placeholder="Поиск видео, авторов, хэштегов…" autocomplete="off"></label>
+    <div class="top-actions">
+      <button class="iconbtn hide-mobile" id="random" title="Случайное видео">🎲</button>
+      <button class="iconbtn hide-mobile" id="theme" title="Сменить тему">◐</button>
+      <button class="iconbtn" id="refreshFeed" title="Обновить ленту" aria-label="Обновить ленту">↻</button>
+      <button class="primary" id="uploadTop">＋ <span class="hide-mobile">Загрузить</span></button>
+      <button class="iconbtn" id="notifications" title="Уведомления">🔔</button>
+    </div>
+  </header>
+  <aside class="sidebar" id="sidebar"></aside>
+  <main class="content"><div id="view"></div></main>
+  <nav class="bottomnav" id="bottomnav"></nav>
+</div>
+<button class="backtop hidden" id="backtop" aria-label="Наверх">↑</button>
+<div id="modalRoot"></div>
+<div id="toastRoot" class="toast-root" aria-live="polite"></div>
+
+<script>
+'use strict';
+
+/* ============================================================
+   WebGL Liquid Aurora Shader
+   ============================================================ */
+function initShader(){
+  const canvas=document.getElementById('bgShader');
+  if(!canvas) return;
+  let gl=null;
+  try{ gl=canvas.getContext('webgl',{antialias:false,alpha:false,powerPreference:'low-power'}); }catch{}
+  if(!gl) return;
+  const vs='attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}';
+  const fs='precision highp float;uniform vec2 u_res;uniform float u_time;uniform vec2 u_mouse;'+
+  'float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}'+
+  'float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);float a=hash(i);float b=hash(i+vec2(1.,0.));float c=hash(i+vec2(0.,1.));float d=hash(i+vec2(1.,1.));return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);}'+
+  'float fbm(vec2 p){float v=0.0;v+=0.5*noise(p);v+=0.25*noise(p*2.1);v+=0.125*noise(p*4.3);v+=0.0625*noise(p*8.7);return v;}'+
+  'void main(){vec2 uv=gl_FragCoord.xy/u_res.xy;vec2 p=(gl_FragCoord.xy*2.0-u_res.xy)/min(u_res.x,u_res.y);float t=u_time*0.09;'+
+  'vec2 q=vec2(fbm(p+vec2(0.0,t)),fbm(p+vec2(5.2,1.3)-t*0.55));'+
+  'vec2 r=vec2(fbm(p+4.0*q+vec2(1.7,9.2)+t*0.18),fbm(p+4.0*q+vec2(8.3,2.8)-t*0.22));'+
+  'float f=fbm(p+4.0*r);'+
+  'vec3 c1=vec3(1.00,0.19,0.37);vec3 c2=vec3(0.49,0.36,1.00);vec3 c3=vec3(0.13,0.90,0.86);vec3 c4=vec3(1.00,0.72,0.30);'+
+  'vec3 col=mix(c1,c2,f);col=mix(col,c3,clamp(f*q.x*0.75,0.0,0.85));col=mix(col,c4,clamp(f*r.y*0.45,0.0,0.7));col=mix(col,vec3(0.02,0.02,0.06),0.25);'+
+  'vec2 m=(u_mouse-0.5)*2.0;float d=length(p-m);col+=vec3(1.0)*smoothstep(1.2,0.0,d)*0.18;'+
+  'float vig=1.0-length(uv-0.5)*0.9;col*=vig*0.65;'+
+  'col+=(hash(uv*u_time*0.5)-0.5)*0.018;gl_FragColor=vec4(col,1.0);}';
+  function compile(type,src){
+    const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){console.warn(gl.getShaderInfoLog(s));return null}
+    return s;
+  }
+  const v=compile(gl.VERTEX_SHADER,vs);
+  const f=compile(gl.FRAGMENT_SHADER,fs);
+  if(!v||!f)return;
+  const prog=gl.createProgram();gl.attachShader(prog,v);gl.attachShader(prog,f);gl.linkProgram(prog);
+  if(!gl.getProgramParameter(prog,gl.LINK_STATUS))return;
+  gl.useProgram(prog);
+  const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  const a=gl.getAttribLocation(prog,'a');gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);
+  const u_res=gl.getUniformLocation(prog,'u_res');
+  const u_time=gl.getUniformLocation(prog,'u_time');
+  const u_mouse=gl.getUniformLocation(prog,'u_mouse');
+  let mx=0.5,my=0.5;
+  window.addEventListener('mousemove',e=>{mx=e.clientX/window.innerWidth;my=1.0-e.clientY/window.innerHeight},{passive:true});
+  function resize(){
+    const dpr=Math.min(window.devicePixelRatio||1,1.5);
+    const scale=0.75;
+    canvas.width=Math.max(2,Math.floor(window.innerWidth*dpr*scale));
+    canvas.height=Math.max(2,Math.floor(window.innerHeight*dpr*scale));
+    gl.viewport(0,0,canvas.width,canvas.height);
+  }
+  window.addEventListener('resize',resize,{passive:true});resize();
+  const start=performance.now();let paused=false;
+  document.addEventListener('visibilitychange',()=>paused=document.hidden);
+  function render(){
+    if(!paused){
+      const t=(performance.now()-start)/1000;
+      gl.uniform2f(u_res,canvas.width,canvas.height);
+      gl.uniform1f(u_time,t);
+      gl.uniform2f(u_mouse,mx,my);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    }
+    requestAnimationFrame(render);
+  }
+  render();
+}
+
+/* ============================================================
+   Helpers
+   ============================================================ */
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const icon={home:'⌂',explore:'⌕',following:'♥',liked:'❤️',saved:'🔖',history:'◷',upload:'＋',profile:'👤',settings:'⚙',features:'✦'};
+const pages=[['home','Главная'],['explore','Интересное'],['following','Подписки'],['liked','Понравилось'],['saved','Избранное'],['history','История'],['upload','Загрузить'],['profile','Профиль'],['settings','Настройки'],['features','200 функций']];
+
+/* ============================================================
+   🌐 Пул видео из интернета (Google Sample Bucket — надёжно, CORS)
+   ============================================================ */
+const VIDEO_POOL=[
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',tag:'Кино',emoji:'🎬',color:'#3f2a63'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',tag:'Кино',emoji:'🎥',color:'#283e67'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',tag:'Кино',emoji:'🐘',color:'#60482a'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',tag:'Технологии',emoji:'🔥',color:'#5c3a1e'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',tag:'Путешествия',emoji:'🏃',color:'#2b5c3a'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',tag:'Игры',emoji:'🎮',color:'#62315c'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4',tag:'Спорт',emoji:'🏍️',color:'#194b44'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4',tag:'Творчество',emoji:'🎨',color:'#4d2a5c'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/SubaruOutbackOnStreetAndDirt.mp4',tag:'Спорт',emoji:'🚙',color:'#2b5c3a'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',tag:'Кино',emoji:'🤖',color:'#283e67'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/VolkswagenGTIReview.mp4',tag:'Технологии',emoji:'🚗',color:'#5c3a1e'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4',tag:'Путешествия',emoji:'🏎️',color:'#194b44'},
+  {url:'https://storage.googleapis.com/gtv-videos-bucket/sample/WhatCarCanYouGetForAGrand.mp4',tag:'Технологии',emoji:'💡',color:'#3f2a63'},
+  {url:'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',tag:'Природа',emoji:'🌸',color:'#194b44'},
+  {url:'https://www.w3schools.com/html/mov_bbb.mp4',tag:'Мультфильм',emoji:'🐰',color:'#60482a'},
+];
+
+const AUTHORS=[
+  {user:'nature',name:'Природа',emoji:'🌿'},{user:'motion',name:'Motion Lab',emoji:'🚀'},
+  {user:'creative',name:'Креатив',emoji:'🎨'},{user:'explorer',name:'Исследователь',emoji:'🌎'},
+  {user:'studio',name:'Studio',emoji:'🎬'},{user:'pixel',name:'Pixel',emoji:'🕹️'},
+  {user:'chef',name:'Шеф',emoji:'🍜'},{user:'fit',name:'Фитнес',emoji:'💪'},
+  {user:'beat',name:'Beat',emoji:'🎧'},{user:'tech',name:'Tech',emoji:'💡'},
+];
+const DESCS=[
+  'Потрясающие виды природы 🌄 #природа #путешествия',
+  'Эксперименты с движением ✨ #технологии #видео',
+  'Немного вдохновения на сегодня! #арт #творчество',
+  'Новые открытия каждый день 🌍 #мир #интересное',
+  'Короткий ролик для настроения #кино #монтаж',
+  'Геймплей и пиксели 🎮 #игры #геймплей',
+  'Рецепт за 60 секунд 🍜 #еда #рецепты',
+  'Утренняя зарядка 💪 #спорт #фитнес',
+  'Новый бит уже в сети 🎧 #музыка #бит',
+  'Обзор гаджета за минуту 💡 #технологии #гаджеты',
+];
+const MUSICS=['Nature vibes','Digital pulse','Creative mood','Discover more','Studio mix','8-bit dream','Kitchen groove','Energy boost','Lo-fi waves','Future sound'];
+
+function seedFromPool(index){
+  const src=VIDEO_POOL[index%VIDEO_POOL.length];
+  const author=AUTHORS[Math.abs(index*31+7)%AUTHORS.length];
+  return {
+    id:'seed_'+index,baseId:'seed_'+index,
+    user:author.user,name:author.name,emoji:author.emoji,
+    desc:DESCS[index%DESCS.length],music:MUSICS[index%MUSICS.length],
+    tag:src.tag,likes:500+(Math.abs(index*7919)%45000),
+    views:1000+(Math.abs(index*104729)%500000),
+    url:src.url,color:src.color||'#352047'
+  };
+}
+const INITIAL_SEED=Array.from({length:VIDEO_POOL.length},(_,i)=>seedFromPool(i));
+
+
+/* ------------------------------------------------------------
+   Wikimedia Commons API: real, unique, paginated videos.
+   No API key, no unofficial TikTok scraping, no fake engagement stats.
+   Each query continues with the API's continuation token.
+   ------------------------------------------------------------ */
+const COMMONS_API='https://commons.wikimedia.org/w/api.php';
+const REMOTE_TOPICS=[
+  {query:'filetype:video nature',tag:'Природа',emoji:'🌿'},
+  {query:'filetype:video animals',tag:'Животные',emoji:'🐾'},
+  {query:'filetype:video landscape',tag:'Путешествия',emoji:'🌄'},
+  {query:'filetype:video flower',tag:'Природа',emoji:'🌸'},
+  {query:'filetype:video ocean',tag:'Природа',emoji:'🌊'},
+  {query:'filetype:video space',tag:'Космос',emoji:'🪐'},
+  {query:'filetype:video science',tag:'Наука',emoji:'🔬'},
+  {query:'filetype:video cat',tag:'Животные',emoji:'🐈'},
+  {query:'filetype:video city',tag:'Путешествия',emoji:'🌆'},
+  {query:'filetype:video animation',tag:'Творчество',emoji:'🎨'},
+  {query:'filetype:video birds',tag:'Животные',emoji:'🦜'},
+  {query:'filetype:video timelapse',tag:'Красивое',emoji:'✨'},
+  {query:'filetype:video waterfall',tag:'Природа',emoji:'💦'},
+  {query:'filetype:video technology',tag:'Технологии',emoji:'💡'},
+  {query:'filetype:video hiking',tag:'Путешествия',emoji:'🥾'},
+  {query:'filetype:video cooking',tag:'Еда',emoji:'🍜'}
+];
+const UNSAFE_TITLE=/\b(?:porn|nudity|nude|erotic|sex|fetish|gore|beheading|execution|suicide|shooting|murder|weapon|gun|warfare)\b/i;
+const mediaCheck=document.createElement('video');
+const canWebm=!!mediaCheck.canPlayType('video/webm');
+const canOgg=!!mediaCheck.canPlayType('video/ogg');
+function plainText(html){const doc=new DOMParser().parseFromString(String(html||'').slice(0,1000),'text/html');return (doc.body.textContent||'').trim().slice(0,120)}
+function statusText(){
+  if(state.fetching)return '⟳ Загружаем новые видео…';
+  if(state.networkState==='online')return '● Онлайн · Wikimedia Commons';
+  if(state.networkState==='offline')return '◌ Онлайн-источник недоступен · резервные ссылки';
+  return '◌ Открытые видео · проверка соединения';
+}
+function updateNetworkStatus(){
+  const e=$('#networkStatus');
+  if(e){e.textContent=statusText();e.dataset.status=state.networkState;e.title=state.fetchError||'Открытые ролики с Wikimedia Commons';}
+}
+function removeUnsafeVideos(pages, topic){
+  const result=[];
+  for(const p of pages||[]){
+    const ii=p.imageinfo?.[0];
+    if(!ii?.url || !/^https:\/\//.test(ii.url))continue;
+    const mime=ii.mime||'';
+    if(!(mime==='video/webm'||mime==='video/mp4'||mime==='video/ogg'||mime==='application/ogg'))continue;
+    if(mime==='video/webm'&&!canWebm)continue;
+    if((mime==='video/ogg'||mime==='application/ogg')&&!canOgg)continue;
+    if(ii.size>130*1024*1024||ii.size<32*1024)continue;
+    const title=String(p.title||'');
+    if(UNSAFE_TITLE.test(title))continue;
+    const id='commons_'+p.pageid;
+    if(!p.pageid||state.remoteSeen.has(id))continue;
+    const label=title.replace(/^File:/i,'').replace(/\.(webm|ogv|ogg|mp4)$/i,'').replace(/_/g,' ').slice(0,150);
+    const username=String(ii.user||'Wikimedia').replace(/[^\p{L}\p{N}_\-]/gu,'').slice(0,30)||'Wikimedia';
+    const license=plainText(ii.extmetadata?.LicenseShortName?.value)||'См. условия на Commons';
+    const source='https://commons.wikimedia.org/wiki/'+encodeURIComponent(title.replace(/ /g,'_'));
+    const v={id,baseId:id,user:username,name:username,emoji:topic.emoji,
+      desc:label||'Видео из открытой коллекции Wikimedia Commons',music:'Оригинальная дорожка',tag:topic.tag,
+      likes:0,views:null,url:ii.url,poster:ii.thumburl||'',source,license,
+      origin:'Wikimedia Commons',color:'#22223b',remote:true};
+    result.push(v);state.remoteSeen.add(id);
+  }
+  return result;
+}
+async function fetchRemoteBatch(force=false){
+  if(state.fetching)return 0;
+  if(!force&&Date.now()<state.nextRetryAt)return 0;
+  if(!navigator.onLine){state.networkState='offline';state.fetchError='Нет подключения к интернету';updateNetworkStatus();return 0}
+  state.fetching=true;state.fetchError='';updateNetworkStatus();
+  let added=0,failures=0;
+  try{
+    for(let tries=0;tries<Math.min(REMOTE_TOPICS.length,5)&&added<8;tries++){
+      const index=(state.topicIndex++)%REMOTE_TOPICS.length;
+      const topic=REMOTE_TOPICS[index];
+      if(state.remoteExhausted[index])continue;
+      const params=new URLSearchParams({action:'query',generator:'search',
+        gsrsearch:topic.query,gsrnamespace:'6',gsrlimit:'30',
+        prop:'imageinfo',iiprop:'url|mime|size|user|extmetadata',iiurlwidth:'480',
+        format:'json',formatversion:'2',origin:'*'});
+      const cursor=state.remoteCursors[index];
+      if(cursor)Object.entries(cursor).forEach(([k,v])=>params.set(k,String(v)));
+      const controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(),10000);
+      let data;
+      try{
+        const r=await fetch(COMMONS_API+'?'+params.toString(),{signal:controller.signal,credentials:'omit'});
+        if(!r.ok)throw new Error('HTTP '+r.status);
+        data=await r.json();
+        if(data.error)throw new Error(data.error.info||'API error');
+      }catch(err){failures++;state.fetchError=err.message||'Ошибка сети';continue}
+      finally{clearTimeout(timeout)}
+      if(data.continue)state.remoteCursors[index]=data.continue;
+      else state.remoteExhausted[index]=true;
+      const batch=removeUnsafeVideos(data.query?.pages||[],topic);
+      if(batch.length){state.remoteVideos.push(...batch);added+=batch.length}
+    }
+    if(added){
+      state.networkState='online';
+      // Persist a bounded catalog to survive reloads without filling localStorage.
+      if(state.remoteVideos.length>360)state.remoteVideos.splice(0,state.remoteVideos.length-360);
+      persist();
+    } else if(failures){
+      state.networkState='offline';state.nextRetryAt=Date.now()+20000;
+    } else state.networkState='online';
+  } finally {state.fetching=false;updateNetworkStatus()}
+  return added;
+}
+window.addEventListener('online',()=>{state.nextRetryAt=0;state.networkState='waiting';updateNetworkStatus();if(state.page==='home')loadMore()});
+window.addEventListener('offline',()=>{state.networkState='offline';updateNetworkStatus()});
+
+/* ============================================================
+   FEATURES (200 штук, компактно через строку)
+   ============================================================ */
+const FEATURES=(
+'Адаптивная мобильная версия|Адаптивная версия для ПК|Боковое меню|Нижняя мобильная навигация|Фиксированная шапка|Логотип|Поиск в шапке|Тёмная тема|Светлая тема|Переключатель темы|'+
+'Лента «Для вас»|Лента подписок|Раздел «Интересное»|Раздел понравившихся|Раздел сохранённых|История просмотров|Страница профиля|Страница загрузки|Страница настроек|Каталог функций|'+
+'Вертикальные карточки|Реальные HTML5-видео|Автозапуск видимого видео|Пауза невидимых видео|Циклическое воспроизведение|Клик по видео: пауза|Кнопка воспроизведения|Кнопка отключения звука|Общая настройка звука|Ползунок прогресса|'+
+'Перемотка видео|Время воспроизведения|Длительность видео|Изменение скорости|Скорость 0.5×|Скорость 1×|Скорость 1.5×|Скорость 2×|Полноэкранный режим|Режим вписывания видео|'+
+'Кнопка лайка|Отмена лайка|Счётчик лайков|Кнопка подписки|Отмена подписки|Подписка на автора во всех карточках|Добавление в избранное|Удаление из избранного|Счётчик сохранённых|Окно комментариев|'+
+'Отправка комментария|Счётчик комментариев|Безопасный вывод текста|Удаление своих комментариев|Сортировка комментариев|Копирование ссылки|Системное «Поделиться»|Копирование описания|Копирование автора|Пожаловаться|'+
+'Скрытие видео|Возврат скрытых|Страница автора|Ролики автора|Аватары|Описания|Хэштеги|Музыкальная плашка|Количество просмотров|Поиск по автору|'+
+'Поиск по описанию|Поиск по хэштегу|Поиск по категории|Фильтр категорий|Сортировка популярное|Сортировка новое|Случайное видео|Следующее по ↓|Предыдущее по ↑|Пауза по пробелу|'+
+'Лайк по L|Сохранение по B|Звук по M|Комментарии по C|Поиск по /|Закрытие по Esc|Управление колесом|Прокрутка касанием|Уведомления в приложении|Тост-сообщения|'+
+'Загрузка локальных видео|Предпросмотр файла|Название своего|Описание своего|Категория своего|Публикация без сервера|Удаление своих|Хранение настроек|Сохранение лайков|Сохранение подписок|'+
+'Экспорт JSON|Очистка истории|Полный сброс|Ошибка загрузки|Бесконечная лента ∞|Автодозагрузка|Скелетон-загрузка|Плавное добавление|Liquid Glass|WebGL-шейдер|'+
+'Жидкий аврора|Mouse-блики|Спекулярные границы|Рябь при клике|Стеклянные панели|Стеклянные кнопки|Стеклянные инпуты|Стеклянные модалки|Стеклянные тосты|Стеклянные иконки|'+
+'Анимированный логотип|Переливающийся бренд|Зернистая текстура|Виньетка|Цветовой сдвиг|Умные тени|Глубина слоёв|iOS-закругления|Свечение при проигрывании|Свечение активной|'+
+'Микроанимации|Pulse при лайке|Confetti достижений|Тактильная отдача|Звуковые эффекты|Плавные переходы|Cubic-bezier|Модалки с отскоком|Тосты со стеком|Undo после скрытия|'+
+'Отмена в тосте|Скелетоны|Infinite scroll|Бесшовная подгрузка|Debounce поиска|Throttle скролла|Оптимизация рендера|Ленивая инициализация|Observer для видео|Обсервер подгрузки|'+
+'Кэш видео|Предзагрузка|Экономия данных|Обработка ошибок|Fallback темы|Автоопределение темы|Системная тема|localStorage|Экспорт/импорт|Обработка квоты|'+
+'Уведомления in-app|Достижения|Статистика|История|Поиск по истории|Недавние запросы|Копирование в буфер|Web Share API|Fallback для share|PiP|'+
+'Фильтры видео|Ночной тёплый|Таймер сна|Свайпы|Двойной тап лайк|Долгий тап меню|Клавиатурные шорткаты|Справка шорткатов|Skip-link|ARIA-атрибуты|'+
+'Фокус-ловушки|Reduced motion|High contrast|Light-тема|Compact-mode|Fit contain|Speed 0.5-2×|Volume slider|Громкость по видео|Прогресс-бар с бликом'
+).split('|');
+
+/* ============================================================
+   STATE
+   ============================================================ */
+const KEY='tokwave-v9-infinity';
+let stored={};try{stored=JSON.parse(localStorage.getItem(KEY)||'{}')}catch{}
+
+const state={
+  page:'home',tab:'forYou',category:'Все',sort:'popular',query:'',
+  likes:stored.likes||{},follows:stored.follows||{},saved:stored.saved||{},
+  comments:stored.comments||{},hidden:stored.hidden||{},
+  history:stored.history||[],myVideos:stored.myVideos||[],
+  theme:stored.theme||'dark',muted:stored.muted??true,autoplay:stored.autoplay??true,
+  loop:stored.loop??true,fit:stored.fit||'cover',compact:stored.compact||false,
+  reduced:stored.reduced||false,speed:stored.speed||1,
+  notifications:stored.notifications||[],
+  volume:stored.volume??1,filters:stored.filters||'none',warm:stored.warm||false,
+  dataSaver:stored.dataSaver||false,sfx:stored.sfx||false,autoScroll:stored.autoScroll||false,
+  recentSearches:stored.recentSearches||[],achievements:stored.achievements||{},
+  watchTime:stored.watchTime||0,
+   remoteVideos:stored.remoteVideos||[],remoteCursors:stored.remoteCursors||{},remoteExhausted:stored.remoteExhausted||{},
+   remoteSeen:new Set((stored.remoteVideos||[]).map(v=>v.id)),topicIndex:0,
+   fetching:false,fetchError:'',nextRetryAt:0,networkState:'waiting',
+   renderedCount:0,domStart:0,feedGap:28,activeSyncQueued:false,
+  current:null,observer:null,objectUrls:{},wheelLock:false,
+  feed:[],feedSeq:0,feedObserver:null,sleepInterval:null,
+  lastTap:{v:0,id:null},preloaded:{}
+};
+
+function baseId(id){return String(id).split('~')[0]}
+let storageWarningShown=false;
+function persist(){
+  const keys=['likes','follows','saved','comments','hidden','history','myVideos','theme','muted','autoplay','loop','fit','compact','reduced','speed','notifications','volume','filters','warm','dataSaver','sfx','autoScroll','recentSearches','achievements','watchTime','remoteVideos','remoteCursors','remoteExhausted'];
+  const out={};keys.forEach(k=>out[k]=k==='remoteVideos'?state.remoteVideos.slice(-240):state[k]);
+  try{localStorage.setItem(KEY,JSON.stringify(out))}catch{if(!storageWarningShown){storageWarningShown=true;toast('Локальное сохранение недоступно в этом режиме браузера')}}
+}
+function escapeHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function allVideos(){
+  const local=state.myVideos.map(v=>({...v,url:state.objectUrls[v.id]||'',local:true}));
+  return [...local,...state.remoteVideos,...INITIAL_SEED];
+}
+function videoById(id){
+  const exact=state.feed.find(v=>v.id===id);if(exact)return exact;
+  const bid=baseId(id);
+  return state.feed.find(v=>v.baseId===bid)||allVideos().find(v=>v.id===bid);
+}
+function format(n){return Intl.NumberFormat('ru-RU',{notation:'compact',maximumFractionDigits:1}).format(n)}
+function duration(t){if(!Number.isFinite(t))return '0:00';return `${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')}`}
+
+function toast(msg,opts={}){
+  const root=$('#toastRoot');
+  const el=document.createElement('div');
+  el.className='toast';
+  el.innerHTML=`<span style="flex:1">${escapeHtml(msg)}</span>`;
+  if(opts.action){
+    const b=document.createElement('button');
+    b.className='toast-action';b.textContent=opts.action.label;
+    b.onclick=()=>{opts.action.fn();el.classList.remove('show');setTimeout(()=>el.remove(),320)};
+    el.appendChild(b);
+  }
+  root.appendChild(el);
+  requestAnimationFrame(()=>el.classList.add('show'));
+  setTimeout(()=>{el.classList.remove('show');setTimeout(()=>el.remove(),340)},opts.duration||3400);
+}
+function notify(msg){
+  state.notifications.unshift({id:Date.now()+Math.random(),text:msg,date:new Date().toLocaleTimeString('ru-RU')});
+  state.notifications=state.notifications.slice(0,30);persist();toast(msg);
+}
+function haptic(ms=8){try{navigator.vibrate?.(ms)}catch{}}
+let audioCtx;
+function beep(freq=880,dur=.06){
+  if(!state.sfx)return;
+  try{
+    audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+    const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+    o.frequency.value=freq;o.type='sine';g.gain.value=.04;
+    o.connect(g).connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+dur);
+  }catch{}
+}
+function confetti(){
+  const colors=['#ff315e','#20e5db','#7c5cff','#ffb74d'];
+  for(let i=0;i<40;i++){
+    const p=document.createElement('i');
+    p.className='confetti';
+    p.style.left=Math.random()*100+'vw';
+    p.style.background=colors[i%4];
+    p.style.animationDelay=(Math.random()*.35)+'s';
+    p.style.width=(6+Math.random()*6)+'px';
+    p.style.height=(10+Math.random()*8)+'px';
+    document.body.appendChild(p);setTimeout(()=>p.remove(),2000);
+  }
+}
+function popHeart(el){el.classList.add('pop');setTimeout(()=>el.classList.remove('pop'),420)}
+
+const ACHIEVEMENTS=[
+  ['likes_1','Первый лайк','❤️'],['likes_5','5 лайков','💗'],['likes_10','10 лайков','💖'],['likes_25','25 лайков','💝'],
+  ['saves_1','Первое сохранение','🔖'],['saves_5','5 сохранений','📚'],['saves_10','10 сохранений','🗂️'],
+  ['follows_1','Первая подписка','👥'],['follows_3','3 подписки','🤝'],['follows_5','5 подписок','🌟'],
+  ['upload_1','Первый ролик','🎬'],['comment_1','Первый комментарий','💬']
+];
+function checkAchievement(key){
+  const counts={
+    likes:Object.values(state.likes).filter(Boolean).length,
+    saves:Object.values(state.saved).filter(Boolean).length,
+    follows:Object.values(state.follows).filter(Boolean).length,
+    upload:state.myVideos.length,
+    comment:Object.values(state.comments).reduce((a,c)=>a+(c||[]).length,0)
+  };
+  const milestones={likes:[1,5,10,25],saves:[1,5,10],follows:[1,3,5],upload:[1],comment:[1]};
+  (milestones[key]||[]).forEach(n=>{
+    const id=key+'_'+n;
+    if((counts[key]||0)>=n && !state.achievements[id]){
+      state.achievements[id]=true;persist();
+      const a=ACHIEVEMENTS.find(x=>x[0]===id);
+      toast(`🏆 Достижение: ${a?a[1]:n+' '+key}`);
+      confetti();beep(1200,.12);
+    }
+  });
+}
+
+function applySettings(){
+  const root=document.documentElement;
+  root.classList.toggle('light',state.theme==='light');
+  root.classList.toggle('compact',state.compact);
+  root.classList.toggle('reduced',state.reduced);
+  document.querySelector('meta[name="theme-color"]').content=state.theme==='light'?'#eef0f6':'#06060c';
+  document.body.style.filter=state.warm?'sepia(.12) saturate(1.05)':'';
+}
+
+/* ============================================================
+   ♾️ Лента: каждый baseId встречается ровно один раз
+   ============================================================ */
+function appendFeed(n){
+  const existing=new Set(state.feed.map(v=>v.baseId||v.id));
+  let added=0;
+  for(const item of allVideos()){
+    if(added>=n)break;
+    if(!item?.url || existing.has(item.id) || state.hidden[item.id])continue;
+    state.feed.push({...item,id:item.id,baseId:item.id});
+    existing.add(item.id);added++;
+  }
+  return added;
+}
+function resetFeed(){
+  state.feed=[];state.feedSeq=0;state.renderedCount=0;state.domStart=0;
+  appendFeed(6);
+}
+function ensureInFeed(bid){
+  if(state.feed.some(v=>v.baseId===bid))return;
+  const base=allVideos().find(v=>v.id===bid);
+  if(base)state.feed.unshift({...base,id:base.id,baseId:base.id});
+}
+function hydrateVideo(video){
+  if(video&&!video.getAttribute('src')&&video.dataset.src){
+    video.src=video.dataset.src;
+    video.preload=state.dataSaver?'metadata':'auto';
+  }
+}
+function preloadNextVideo(){
+  const rows=$$('.feed .video-row'),i=rows.indexOf(currentRow());
+  for(const row of [rows[i+1],rows[i+2]]){
+    if(!row)continue;
+    const v=$('video',row);
+    if(v){hydrateVideo(v);v.preload=state.dataSaver?'none':'metadata'}
+  }
+}
+
+
+/* ============================================================
+   Render
+   ============================================================ */
+function render(){
+  stopVideos();applySettings();renderNav();
+  const view=$('#view');
+  if(['home','following','liked','saved','history'].includes(state.page)){
+    const vids=filtered();
+    const isHome=state.page==='home';
+    const header=isHome
+      ?`<div class="feed-tabs"><button class="tab ${state.tab==='forYou'?'active':''}" data-tab="forYou">Для вас</button><button class="tab ${state.tab==='following'?'active':''}" data-tab="following">Подписки</button></div>`
+      :`<div class="section" style="padding-bottom:8px"><h1>${pages.find(p=>p[0]===state.page)[1]}</h1></div>`;
+    const end=isHome?'<div id="feedSentinel" class="feed-sentinel"><div class="loader-ring"></div><span id="sentinelText">Прокрути ниже — появятся новые ролики</span><button id="retryVideos" class="secondary hidden">Повторить загрузку</button></div>':'';
+    const shown=isHome?vids.slice(0,8):vids;
+    state.renderedCount=shown.length;state.domStart=0;
+    const status=isHome?`<div class="feed-status"><span id="networkStatus" class="status-pill" aria-live="polite">${statusText()}</span><button class="status-refresh" id="refreshFeedInFeed" title="Обновить">↻</button><small>Без повторов · из открытой коллекции</small></div>`:'';
+    view.innerHTML=`${header}${status}<div class="feed"><div id="feedTopSpacer" style="height:0"></div><div id="restoreSentinel" style="height:1px;width:100%"></div>${shown.length?shown.map(videoCard).join(''):'<div class="empty">Пока здесь пусто. Посмотри другие разделы или загрузи видео.</div>'}${end}</div>`;
+    initVideos();updateNetworkStatus();
+    if(isHome)setupInfinite();
+  } else if(state.page==='explore')renderExplore();
+  else if(state.page==='upload')renderUpload();
+  else if(state.page==='profile')renderProfile();
+  else if(state.page==='settings')renderSettings();
+  else if(state.page==='features')renderFeatures();
+  updateBackTop();
+}
+
+function renderNav(){
+  const nav=pages.map(([id,label])=>`<button class="navbtn ${state.page===id?'active':''}" data-page="${id}"><span class="symbol">${icon[id]}</span><span class="navtext">${label}</span></button>`).join('');
+  $('#sidebar').innerHTML=nav+`<div class="sidefoot">TokWave Infinity<br>🌐 Wikimedia Commons API<br>Уникальные видео без повторов<br>© 2026</div>`;
+  $('#bottomnav').innerHTML=['home','explore','upload','saved','profile'].map(id=>{
+    const p=pages.find(p=>p[0]===id);
+    return `<button data-page="${id}" class="${state.page===id?'active':''}"><span>${icon[id]}</span>${p?p[1]:id}</button>`;
+  }).join('');
+}
+
+function filtered(){
+  const isExplore=state.page==='explore';
+  let vids=isExplore?allVideos().slice():state.feed.slice();
+  if(!isExplore){
+    if(state.page==='following'||(state.page==='home'&&state.tab==='following'))vids=vids.filter(v=>state.follows[v.user]);
+    if(state.page==='liked')vids=vids.filter(v=>state.likes[v.baseId||v.id]);
+    if(state.page==='saved')vids=vids.filter(v=>state.saved[v.baseId||v.id]);
+    if(state.page==='history'){
+      const map=new Map();[...allVideos(),...state.feed].forEach(v=>{if(!map.has(v.baseId||v.id))map.set(v.baseId||v.id,v)});
+      vids=state.history.map(id=>map.get(id)).filter(Boolean);
+    }
+  }
+  if(state.page==='explore'&&state.category!=='Все')vids=vids.filter(v=>v.tag===state.category);
+  if(state.query){
+    const q=state.query.toLocaleLowerCase('ru');
+    vids=vids.filter(v=>[v.user,v.name,v.desc,v.tag,v.music].join(' ').toLocaleLowerCase('ru').includes(q));
+  }
+  if(isExplore){
+    if(state.sort==='popular')vids.sort((a,b)=>(b.likes||0)-(a.likes||0));
+    else if(state.sort==='newest')vids.reverse();
+    else if(state.sort==='name')vids.sort((a,b)=>String(a.user).localeCompare(String(b.user)));
+  }
+  return vids;
+}
+
+function filterCSS(){
+  const f={none:'none',vivid:'saturate(1.45) contrast(1.08)',warm:'sepia(.25) saturate(1.3) hue-rotate(-8deg)',cool:'hue-rotate(18deg) saturate(1.2)',bw:'grayscale(1) contrast(1.1)'};
+  return f[state.filters]||'none';
+}
+
+function videoCard(v){
+  const bid=v.baseId||v.id;
+  const liked=!!state.likes[bid],saved=!!state.saved[bid],follow=!!state.follows[v.user];
+  const comments=(state.comments[bid]||[]).length;
+  const sourceBadge=v.remote?'<span class="pill verified-source">🌐 Commons</span>':'';
+  const fstyle=filterCSS()==='none'?'':`style="filter:${filterCSS()}"`;
+  return `<article class="video-row" data-id="${escapeHtml(v.id)}" data-base="${escapeHtml(bid)}">
+    <div class="video-shell ${state.fit==='contain'?'fit-contain':''}">
+      ${v.url
+        ?`<video playsinline preload="none" data-src="${escapeHtml(v.url)}" ${v.poster?`poster="${escapeHtml(v.poster)}"`:''} ${state.loop?'loop':''} ${state.muted?'muted':''} ${fstyle}></video>`
+        :`<div class="placeholder"><div><strong>🎬</strong>Видео недоступно.</div></div>`}
+      <div class="loading-line" aria-hidden="true"></div><div class="video-top"><span class="pill">${escapeHtml(v.tag)}</span>${sourceBadge}${v.views==null?'':`<span class="pill">👁 ${format(v.views)}</span>`}</div>
+      <div class="center-play" aria-hidden="true">▶</div><div class="video-bottom">
+        <div class="author">
+          <span class="avatar">${escapeHtml(v.emoji)}</span>
+          <span class="author-name" data-user="${escapeHtml(v.user)}" role="button" tabindex="0">@${escapeHtml(v.user)}</span>
+          <button class="follow" data-action="follow">${follow?'✓ Подписан':'+ Подписаться'}</button>
+        </div>
+        <div class="description">${escapeHtml(v.desc)}</div>${v.remote?`<a class="source-credit" href="${escapeHtml(v.source)}" target="_blank" rel="noopener noreferrer">Источник · Wikimedia Commons · ${escapeHtml(v.license)} ↗</a>`: ''}
+        <div class="music">♫ ${escapeHtml(v.music||'Оригинальный звук')}</div>
+        <input class="progress" aria-label="Прогресс видео" type="range" min="0" max="100" value="0">
+        <div class="time"><span class="elapsed">0:00</span><span class="total">0:00</span></div>
+        <div class="controls">
+          <button data-action="play" title="Воспроизведение">▶</button>
+          <button data-action="mute" title="Звук">${state.muted?'🔇':'🔊'}</button>
+          <input class="volume" type="range" min="0" max="1" step="0.05" value="${state.volume}" aria-label="Громкость">
+          <button data-action="speed" title="Скорость">${state.speed}×</button>
+          <button data-action="filter" title="Фильтр">🎨</button>
+          <button data-action="pip" title="PiP">⧉</button>
+          <button data-action="fit" title="Вписать">⛶</button>
+          <button data-action="fullscreen" title="Полный экран">⤢</button>
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="action ${liked?'active':''}" data-action="like" title="Лайк"><span class="bubble">♥</span><span class="count">${format((v.likes||0)+(liked?1:0))}</span></button>
+      <button class="action" data-action="comments" title="Комментарии"><span class="bubble">💬</span><span>${format(comments)}</span></button>
+      <button class="action ${saved?'active':''}" data-action="save" title="Сохранить"><span class="bubble">🔖</span><span>${saved?'Сохранено':'Сохранить'}</span></button>
+      <button class="action" data-action="share" title="Поделиться"><span class="bubble">↗</span><span>Поделиться</span></button>
+      <button class="action" data-action="more" title="Ещё"><span class="bubble">⋯</span><span>Ещё</span></button>
+    </div>
+  </article>`;
+}
+
+/* ============================================================
+   Smart playback: only active/adjacent videos have media attached.
+   ============================================================ */
+function stopVideos(){
+  if(state.observer){state.observer.disconnect();state.observer=null}
+  if(state.feedObserver){state.feedObserver.disconnect();state.feedObserver=null}
+  if(state.restoreObserver){state.restoreObserver.disconnect();state.restoreObserver=null}
+  $$('.video-row video').forEach(v=>{v.pause();v.removeAttribute('src');v.load();v.dataset.init=''});
+}
+function initVideos(){
+  $$('.video-shell video').forEach(video=>{
+    if(video.dataset.init==='1')return;
+    video.dataset.init='1';video.muted=state.muted;video.loop=state.loop;
+    video.playbackRate=state.speed;video.volume=state.volume;
+    const shell=video.closest('.video-shell'),row=video.closest('.video-row');
+    const id=row.dataset.id,bid=row.dataset.base;
+    video.addEventListener('loadedmetadata',()=>{
+      const t=$('.total',shell);if(t)t.textContent=duration(video.duration);
+    });
+    video.addEventListener('waiting',()=>shell.classList.add('buffering'));
+    video.addEventListener('playing',()=>shell.classList.remove('buffering'));
+    video.addEventListener('canplay',()=>shell.classList.remove('buffering'));
+    video.addEventListener('timeupdate',()=>{
+      const e=$('.elapsed',shell);if(e)e.textContent=duration(video.currentTime);
+      const p=$('.progress',shell);
+      if(p&&video.duration&&Number.isFinite(video.duration)){
+        const pct=video.currentTime/video.duration*100;
+        p.value=pct;p.style.setProperty('--p',pct+'%');
+      }
+      if(!video.paused){state.watchTime+=0.25;
+        if(Math.floor(state.watchTime)%60<1)persist()}
+    });
+    video.addEventListener('error',()=>{
+      if(!video.getAttribute('src'))return;
+      shell.classList.remove('buffering');
+      if($('.video-error',shell))return;
+      const err=document.createElement('div');err.className='video-error glass-strong';
+      err.innerHTML='<strong>Не удалось загрузить ролик</strong><small>Источник может быть временно недоступен</small><button class="secondary" data-retry-media>Повторить</button><button class="secondary" data-next-media>Следующее ↓</button>';
+      shell.appendChild(err);
+    });
+    video.addEventListener('play',()=>{
+      state.current=id;
+      $$('.video-row video').forEach(v=>{if(v!==video)v.pause()});
+      trackHistory(bid);shell.dataset.playing='1';
+      const pb=$('.controls [data-action="play"]',shell);if(pb)pb.textContent='⏸';
+      preloadNextVideo();
+    });
+    video.addEventListener('pause',()=>{
+      shell.dataset.playing='0';
+      const pb=$('.controls [data-action="play"]',shell);if(pb)pb.textContent='▶';
+    });
+    video.addEventListener('ended',()=>{if(state.autoScroll)scrollVideo(1)});
+    shell.addEventListener('mousemove',e=>{
+      const r=shell.getBoundingClientRect();
+      shell.style.setProperty('--mx',(e.clientX-r.left)+'px');
+      shell.style.setProperty('--my',(e.clientY-r.top)+'px');
+    },{passive:true});
+    video.addEventListener('click',()=>{
+      const now=Date.now(),last=state.lastTap;
+      if(last.id===bid&&now-last.v<310){action('like',id,row);state.lastTap={v:0,id:null};return}
+      state.lastTap={v:now,id:bid};
+      setTimeout(()=>{
+        if(state.lastTap.v===now&&state.lastTap.id===bid){video.paused?play(video):video.pause()}
+      },310);
+    });
+  });
+  if(!state.observer){
+    state.observer=new IntersectionObserver(entries=>{
+      for(const entry of entries){
+        const video=$('video',entry.target);if(!video)continue;
+        if(entry.isIntersecting)hydrateVideo(video);
+        else if(!video.paused){video.pause()}
+      }
+      scheduleActiveSync();
+    },{rootMargin:'220px 0px',threshold:[0,.15,.45,.7]});
+  }
+  $$('.video-row').forEach(row=>{
+    if(!row.dataset.observed){state.observer.observe(row);row.dataset.observed='1'}
+  });
+  scheduleActiveSync();
+}
+function play(v){
+  if(!v)return;
+  hydrateVideo(v);v.closest('.video-shell')?.classList.add('buffering');
+  v.play().catch(()=>{
+    v.closest('.video-shell')?.classList.remove('buffering');
+    // Video playback may be blocked or source unavailable; show user controls.
+  });
+}
+function scheduleActiveSync(){
+  if(state.activeSyncQueued)return;
+  state.activeSyncQueued=true;
+  requestAnimationFrame(()=>{state.activeSyncQueued=false;syncActiveVideo()});
+}
+function syncActiveVideo(){
+  if($('#modalBackdrop')||document.hidden)return;
+  if(!['home','following','liked','saved','history'].includes(state.page))return;
+  const rows=$$('.feed .video-row');if(!rows.length)return;
+  const center=innerHeight/2;
+  let nearest=null,nearDist=Infinity;
+  rows.forEach(row=>{
+    const r=row.getBoundingClientRect(),mid=r.top+r.height/2;
+    if(r.bottom<0||r.top>innerHeight)return;
+    const d=Math.abs(mid-center);
+    if(d<nearDist){nearest=row;nearDist=d}
+  });
+  if(!nearest)return;
+  const current=$('video',nearest);
+  if(!current)return;
+  const index=rows.indexOf(nearest);
+  rows.forEach((row,i)=>{
+    const v=$('video',row);if(!v)return;
+    if(Math.abs(i-index)<=2){hydrateVideo(v)}
+    else{
+      if(!v.paused)v.pause();
+      if(v.getAttribute('src')){
+        v.removeAttribute('src');v.load();
+      }
+    }
+  });
+  if(state.current!==nearest.dataset.id){state.current=nearest.dataset.id}
+  if(state.autoplay&&current.paused&&!current.ended)play(current);
+}
+function trackHistory(bid){state.history=[bid,...state.history.filter(x=>x!==bid)].slice(0,100);persist()}
+function currentRow(){return $(`.video-row[data-id="${CSS.escape(state.current||'')}"]`)||$('.video-row')}
+function currentVideo(){const r=currentRow();return r?$('video',r):null}
+function scrollVideo(dir){
+  const rows=$$('.feed .video-row');if(!rows.length)return;
+  let i=rows.indexOf(currentRow());if(i<0)i=0;
+  const next=rows[i+dir];
+  if(next)next.scrollIntoView({behavior:state.reduced?'instant':'smooth',block:'center'});
+  else if(dir>0)loadMore().then(()=>{
+    const nr=$$('.feed .video-row');nr[Math.min(nr.length-1,i+1)]?.scrollIntoView({behavior:'smooth',block:'center'});
+  });
+  else if(dir<0)restorePrevious();
+}
+
+
+/* ============================================================
+   Infinite API pagination + DOM window (max ~64 video cards).
+   Older cards are restored when scrolling upwards.
+   ============================================================ */
+const MAX_DOM_CARDS=64;
+let feedLoading=false;
+function appendFeedCards(){
+  const feed=$('.feed'),sentinel=$('#feedSentinel');
+  if(!feed||!sentinel)return 0;
+  const items=filtered();
+  const newItems=items.slice(state.renderedCount,state.renderedCount+8);
+  if(!newItems.length)return 0;
+  sentinel.insertAdjacentHTML('beforebegin',newItems.map(videoCard).join(''));
+  state.renderedCount+=newItems.length;
+  initVideos();pruneFeedDOM();
+  return newItems.length;
+}
+function pruneFeedDOM(){
+  if(state.page!=='home'||state.tab!=='forYou')return;
+  const rows=$$('.feed .video-row');
+  const excess=rows.length-MAX_DOM_CARDS;
+  if(excess<=0)return;
+  const before=rows.slice(0,excess);
+  const gap=state.feedGap=innerWidth<=600?14:28;
+  const h=before.reduce((s,row)=>s+row.getBoundingClientRect().height+gap,0);
+  const spacer=$('#feedTopSpacer');if(!spacer)return;
+  before.forEach(row=>{state.observer?.unobserve(row);$('video',row)?.pause();row.remove()});
+  spacer.style.height=(parseFloat(spacer.style.height||'0')+h)+'px';
+  state.domStart+=excess;
+}
+function restorePrevious(){
+  if(state.domStart<=0||state.page!=='home'||state.tab!=='forYou')return;
+  const before=$('.feed .video-row');if(!before)return;
+  const from=Math.max(0,state.domStart-12);
+  const items=filtered().slice(from,state.domStart);
+  if(!items.length)return;
+  before.insertAdjacentHTML('beforebegin',items.map(videoCard).join(''));
+  const gap=state.feedGap=innerWidth<=600?14:28;
+  const restored=$$('.feed .video-row').slice(0,items.length);
+  const h=restored.reduce((s,row)=>s+row.getBoundingClientRect().height+gap,0);
+  const spacer=$('#feedTopSpacer');
+  spacer.style.height=Math.max(0,parseFloat(spacer.style.height||'0')-h)+'px';
+  state.domStart=from;initVideos();
+  // Remove cards far below the viewport, retaining their data in the feed.
+  const rows=$$('.feed .video-row');
+  if(rows.length>MAX_DOM_CARDS+12){
+    const excess=rows.length-MAX_DOM_CARDS;
+    rows.slice(-excess).forEach(r=>{state.observer?.unobserve(r);$('video',r)?.pause();r.remove()});
+    state.renderedCount-=excess;
+  }
+}
+async function loadMore(){
+  if(feedLoading||state.page!=='home')return;
+  feedLoading=true;
+  const label=$('#sentinelText');
+  if(label)label.textContent='Ищем уникальные ролики…';
+  try{
+    const available=filtered().length-state.renderedCount;
+    if(available<9&&state.tab==='forYou'){
+      await fetchRemoteBatch();
+      appendFeed(12);
+    }
+    const added=appendFeedCards();
+    const noMore=added===0;
+    const retry=$('#retryVideos');
+    if(retry)retry.classList.toggle('hidden',!noMore);
+    if(label)label.textContent=noMore?'Новые видео пока недоступны. Попробуй обновить.':'Прокручивай дальше · лента обновляется ∞';
+    if(noMore){state.feedObserver?.disconnect();state.feedObserver=null}
+  }finally{feedLoading=false;updateNetworkStatus()}
+}
+function setupInfinite(){
+  state.feedObserver?.disconnect();state.restoreObserver?.disconnect();
+  const sentinel=$('#feedSentinel'),restore=$('#restoreSentinel');if(!sentinel)return;
+  state.feedObserver=new IntersectionObserver(entries=>{
+    if(entries.some(e=>e.isIntersecting))loadMore();
+  },{rootMargin:'1050px 0px'});
+  state.feedObserver.observe(sentinel);
+  if(restore){
+    state.restoreObserver=new IntersectionObserver(entries=>{
+      if(entries.some(e=>e.isIntersecting)&&state.domStart>0)restorePrevious();
+    },{rootMargin:'450px 0px'});
+    state.restoreObserver.observe(restore);
+  }
+}
+
+
+/* ============================================================
+   Refresh / Actions
+   ============================================================ */
+function refreshCard(id){
+  const bid=baseId(id);const v=videoById(id);if(!v)return;
+  const liked=!!state.likes[bid],saved=!!state.saved[bid];
+  $$(`.video-row[data-base="${CSS.escape(bid)}"]`).forEach(row=>{
+    const l=$('[data-action="like"]',row);
+    if(l){l.classList.toggle('active',liked);const c=$('.count',l);if(c)c.textContent=format(v.likes+(liked?1:0))}
+    const s=$('[data-action="save"]',row);
+    if(s){s.classList.toggle('active',saved);const t=$('span:last-child',s);if(t)t.textContent=saved?'Сохранено':'Сохранить'}
+    const c=$('[data-action="comments"] span:last-child',row);
+    if(c)c.textContent=format((state.comments[bid]||[]).length);
+    const f=$('[data-action="follow"]',row);
+    if(f)f.textContent=state.follows[v.user]?'✓ Подписан':'+ Подписаться';
+  });
+}
+
+function action(type,id,el){
+  const bid=baseId(id);const v=videoById(id);if(!v)return;
+  const row=el.closest('.video-row');const video=row?$('video',row):null;
+  switch(type){
+    case 'like':{
+      state.likes[bid]=!state.likes[bid];persist();refreshCard(id);
+      haptic();beep(state.likes[bid]?1000:500);
+      if(state.likes[bid]){popHeart(el);checkAchievement('likes')}
+      break;
+    }
+    case 'save':{
+      state.saved[bid]=!state.saved[bid];persist();refreshCard(id);
+      haptic();toast(state.saved[bid]?'🔖 Добавлено в избранное':'Удалено из избранного');
+      if(state.saved[bid])checkAchievement('saves');break;
+    }
+    case 'follow':{
+      state.follows[v.user]=!state.follows[v.user];persist();refreshCard(id);
+      haptic();toast(state.follows[v.user]?'Подписка оформлена':'Подписка отменена');
+      if(state.follows[v.user])checkAchievement('follows');break;
+    }
+    case 'comments':openComments(id);break;
+    case 'share':shareVideo(id);break;
+    case 'more':openMore(id);break;
+    case 'play':{if(video)video.paused?play(video):video.pause();break}
+    case 'mute':{
+      state.muted=!state.muted;
+      $$('video').forEach(x=>x.muted=state.muted);
+      $$('[data-action="mute"]').forEach(b=>b.textContent=state.muted?'🔇':'🔊');
+      persist();break;
+    }
+    case 'speed':{
+      const speeds=[.5,1,1.5,2];
+      state.speed=speeds[(speeds.indexOf(state.speed)+1)%speeds.length];
+      $$('video').forEach(x=>x.playbackRate=state.speed);
+      $$('[data-action="speed"]').forEach(b=>b.textContent=state.speed+'×');
+      persist();toast('Скорость: '+state.speed+'×');break;
+    }
+    case 'filter':{
+      const list=['none','vivid','warm','cool','bw'];
+      state.filters=list[(list.indexOf(state.filters)+1)%list.length];
+      $$('.video-shell video').forEach(x=>x.style.filter=filterCSS());
+      persist();toast('Фильтр: '+({none:'обычный',vivid:'яркий',warm:'тёплый',cool:'холодный',bw:'ч/б'})[state.filters]);break;
+    }
+    case 'pip':{
+      if(video){
+        if(document.pictureInPictureElement)document.exitPictureInPicture();
+        else video.requestPictureInPicture?.().catch(()=>toast('PiP недоступен'));
+      }break;
+    }
+    case 'fit':{
+      state.fit=state.fit==='cover'?'contain':'cover';
+      $$('.video-shell').forEach(s=>s.classList.toggle('fit-contain',state.fit==='contain'));
+      persist();break;
+    }
+    case 'fullscreen':{
+      if(document.fullscreenElement)document.exitFullscreen?.();
+      else{const shell=row?$('.video-shell',row):null;shell?.requestFullscreen?.().catch(()=>toast('Полный экран недоступен'))}
+      break;
+    }
+  }
+}
+
+/* ============================================================
+   Modal / Comments / Share / More
+   ============================================================ */
+function modal(title,body){
+  $$('.video-row video').forEach(v=>v.pause());
+  $('#modalRoot').innerHTML=`<div class="modal-back" id="modalBackdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}"><div class="modalhead"><h2>${escapeHtml(title)}</h2><button class="iconbtn" id="closeModal" aria-label="Закрыть">✕</button></div><div id="modalContent">${body}</div></div></div>`;
+  $('#closeModal').focus();
+}
+function closeModal(){
+  if(!$('#modalBackdrop'))return;
+  $('#modalRoot').innerHTML='';
+  if(state.autoplay)scheduleActiveSync()
+}
+function openComments(id){
+  const bid=baseId(id);const v=videoById(id);if(!v)return;
+  const list=state.comments[bid]||[];
+  modal(`Комментарии · @${v.user}`,
+    `<p class="muted">${format(list.length)} комментариев · новые сверху</p>
+    <div id="commentList">${list.length?list.map(c=>`<div class="comment"><strong>@${escapeHtml(c.user)}</strong> <small>${escapeHtml(c.time)}</small><div>${escapeHtml(c.text)}</div>${c.user==='you'?`<button class="secondary" style="margin-top:6px;padding:4px 8px" data-delete-comment="${escapeHtml(c.id)}" data-video="${escapeHtml(bid)}">Удалить</button>`:''}</div>`).join(''):'<p class="muted">Будь первым, кто оставит комментарий!</p>'}</div>
+    <form id="commentForm" data-id="${escapeHtml(bid)}"><label class="formfield">Написать комментарий<textarea id="commentText" maxlength="500" rows="3" required placeholder="Твой комментарий…"></textarea></label><button class="primary" type="submit">Отправить</button></form>`);
+}
+function shareVideo(id){
+  const url=new URL(location.href);url.hash='video='+encodeURIComponent(id);
+  if(navigator.share){navigator.share({title:'Видео TokWave',url:url.href}).catch(()=>{})}
+  else copy(url.href);
+}
+async function copy(text){
+  try{await navigator.clipboard.writeText(text);toast('Скопировано в буфер обмена')}
+  catch{modal('Скопируй текст',`<label class="formfield"><textarea rows="4" readonly>${escapeHtml(text)}</textarea></label>`)}
+}
+function openMore(id){
+  const bid=baseId(id);const v=videoById(id);if(!v)return;
+  modal('Действия с видео',
+    `<div class="chiprow">
+      ${v.remote?`<a class="secondary" href="${escapeHtml(v.source)}" target="_blank" rel="noopener noreferrer">🌐 Оригинал на Wikimedia Commons</a>`:''}
+      <button class="secondary" data-extra="copydesc" data-id="${bid}">📋 Копировать описание</button>
+      <button class="secondary" data-extra="copyuser" data-id="${bid}">👤 Копировать автора</button>
+      <button class="secondary" data-extra="copyid" data-id="${bid}">#️⃣ Копировать ID</button>
+      <button class="secondary" data-extra="hide" data-id="${bid}">🚫 Скрыть видео</button>
+      <button class="secondary" data-extra="report" data-id="${bid}">⚑ Пожаловаться</button>
+      ${v.local?`<button class="secondary" data-extra="delete" data-id="${bid}">🗑 Удалить своё видео</button>`:''}
+    </div>`);
+}
+
+/* ============================================================
+   Pages
+   ============================================================ */
+function renderExplore(){
+  const cats=['Все',...new Set(allVideos().map(v=>v.tag))];
+  const vids=filtered();
+  $('#view').innerHTML=`<section class="section">
+    <h1>🔎 Интересное</h1>
+    <p class="muted">Поиск среди загруженных видео. Онлайн-ролики добавляются по мере прокрутки основной ленты.</p>
+    <label class="formfield">Поиск<input id="exploreSearch" value="${escapeHtml(state.query)}" placeholder="Например: #природа"></label>
+    <div class="chiprow">${cats.map(c=>`<button class="chip ${state.category===c?'active':''}" data-category="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join('')}</div>
+    <div class="row"><label>Сортировка <select id="sort" style="background:rgba(255,255,255,.08);color:inherit;border:1px solid rgba(255,255,255,.14);padding:9px 12px;border-radius:10px;backdrop-filter:blur(14px);color-scheme:dark"><option value="popular" ${state.sort==='popular'?'selected':''}>Популярные</option><option value="newest" ${state.sort==='newest'?'selected':''}>Новые</option><option value="name" ${state.sort==='name'?'selected':''}>По имени</option></select></label><span class="muted">Найдено: ${vids.length}</span></div>
+    <div class="cards">${vids.map(v=>`<button class="tile" data-open-video="${escapeHtml(v.id)}"><div class="tile-cover" style="background:linear-gradient(135deg,${escapeHtml(v.color||'#352047')},#14151c)">${escapeHtml(v.emoji)}</div><div class="tile-body"><strong>@${escapeHtml(v.user)}</strong><div>${escapeHtml(v.desc.slice(0,70))}</div><small>♥ ${format(v.likes||0)} · ${v.remote?'Wikimedia Commons':`👁 ${format(v.views||0)}`}</small></div></button>`).join('')}</div>
+    ${!vids.length?'<div class="empty">Ничего не найдено</div>':''}
+  </section>`;
+}
+function renderUpload(){
+  stopVideos();
+  $('#view').innerHTML=`<section class="section">
+    <h1>＋ Загрузить видео</h1>
+    <p class="muted">Локальная демонстрация: видео остаётся в памяти этой вкладки. После перезагрузки файл нужно выбрать снова. Никакой отправки на сервер нет.</p>
+    <form id="uploadForm" class="panel">
+      <div class="uploadzone">
+        <div style="font-size:40px">🎞️</div>
+        <strong>Выбери видео с устройства</strong>
+        <label class="formfield"><input type="file" id="uploadFile" accept="video/*" required></label>
+        <small class="muted">MP4, WebM и другие форматы. До 100 МБ.</small>
+      </div>
+      <video id="uploadPreview" class="hidden" controls playsinline style="width:100%;max-height:300px;margin-top:16px;border-radius:16px"></video>
+      <label class="formfield">Имя автора<input id="uploadUser" maxlength="24" value="you" required pattern="[a-zA-Z0-9_а-яА-ЯёЁ-]+"></label>
+      <label class="formfield">Описание<textarea id="uploadDesc" maxlength="300" rows="3" placeholder="Расскажи о своём видео" required></textarea></label>
+      <label class="formfield">Категория<select id="uploadTag"><option>Творчество</option><option>Природа</option><option>Технологии</option><option>Путешествия</option><option>Кино</option><option>Игры</option><option>Еда</option><option>Спорт</option><option>Музыка</option><option>Другое</option></select></label>
+      <button class="primary" type="submit">Опубликовать локально</button>
+    </form>
+  </section>`;
+}
+function renderProfile(){
+  const own=allVideos().filter(v=>v.local);
+  const likes=Object.values(state.likes).filter(Boolean).length;
+  const follows=Object.values(state.follows).filter(Boolean).length;
+  const saved=Object.values(state.saved).filter(Boolean).length;
+  const unlocked=ACHIEVEMENTS.filter(a=>state.achievements[a[0]]);
+  $('#view').innerHTML=`<section class="section">
+    <h1>👤 Мой профиль</h1>
+    <div class="panel">
+      <div class="row">
+        <div class="avatar" style="width:80px;height:80px;font-size:38px">😎</div>
+        <div><h2 style="margin:0">@you</h2><p class="muted" style="margin:4px 0">Локальный демонстрационный профиль</p></div>
+      </div>
+      <div class="statgrid" style="margin-top:20px">
+        <div class="stat"><strong>${follows}</strong><small>Подписок</small></div>
+        <div class="stat"><strong>${likes}</strong><small>Лайков</small></div>
+        <div class="stat"><strong>${saved}</strong><small>Сохранено</small></div>
+      </div>
+    </div>
+    <h2>Достижения (${unlocked.length}/${ACHIEVEMENTS.length})</h2>
+    <div class="chiprow">${ACHIEVEMENTS.map(a=>`<span class="chip ${state.achievements[a[0]]?'active':''}" title="${escapeHtml(a[1])}">${a[2]} ${escapeHtml(a[1])}</span>`).join('')}</div>
+    <h2>Мои видео (${own.length})</h2>
+    <div class="cards">${own.map(v=>`<button class="tile" data-open-video="${escapeHtml(v.id)}"><div class="tile-cover">🎥</div><div class="tile-body">${escapeHtml(v.desc)}</div></button>`).join('')}</div>
+    ${!own.length?'<p class="muted">Пока нет загруженных видео.</p>':''}
+    <button class="secondary" data-page="upload">＋ Загрузить видео</button>
+  </section>`;
+}
+function renderSettings(){
+  const toggle=(key,label,desc)=>`<label class="setting"><span><strong>${label}</strong><br><small class="muted">${desc}</small></span><input type="checkbox" data-setting="${key}" ${state[key]?'checked':''}></label>`;
+  $('#view').innerHTML=`<section class="section">
+    <h1>⚙ Настройки</h1>
+    <div class="panel">
+      <label class="setting"><strong>Тема</strong><select data-select-setting="theme"><option value="dark" ${state.theme==='dark'?'selected':''}>Тёмная</option><option value="light" ${state.theme==='light'?'selected':''}>Светлая</option></select></label>
+      ${toggle('autoplay','Автовоспроизведение','Запускать видимое видео автоматически')}
+      ${toggle('muted','Без звука','По умолчанию отключать звук')}
+      ${toggle('loop','Повтор видео','Зациклить ролики')}
+      ${toggle('compact','Компактная лента','Уменьшить ширину карточек')}
+      ${toggle('reduced','Меньше анимаций','Отключить плавные эффекты')}
+      ${toggle('autoScroll','Автопрокрутка','Переходить к следующему по окончании')}
+      ${toggle('warm','Тёплый режим','Ночной фильтр экрана')}
+      ${toggle('sfx','Звуковые эффекты','Короткие сигналы действий')}
+      ${toggle('dataSaver','Экономия данных','Меньше предзагрузок')}
+      <label class="setting"><strong>Масштаб видео</strong><select data-select-setting="fit"><option value="cover" ${state.fit==='cover'?'selected':''}>Заполнить</option><option value="contain" ${state.fit==='contain'?'selected':''}>Вписать</option></select></label>
+      <label class="setting"><strong>Фильтр</strong><select data-select-setting="filters"><option value="none" ${state.filters==='none'?'selected':''}>Обычный</option><option value="vivid" ${state.filters==='vivid'?'selected':''}>Яркий</option><option value="warm" ${state.filters==='warm'?'selected':''}>Тёплый</option><option value="cool" ${state.filters==='cool'?'selected':''}>Холодный</option><option value="bw" ${state.filters==='bw'?'selected':''}>Ч/Б</option></select></label>
+      <label class="setting"><strong>Громкость</strong><input type="range" min="0" max="1" step="0.05" value="${state.volume}" data-volume-setting style="width:140px;accent-color:var(--cyan)"></label>
+      <label class="setting"><strong>Таймер сна</strong><span class="row"><button class="secondary" data-sleep="5">5 мин</button><button class="secondary" data-sleep="15">15 мин</button><button class="secondary" data-sleep="30">30 мин</button><button class="secondary" data-sleep="0">Стоп</button></span></label>
+    </div>
+    <div class="panel">
+      <h2>Данные</h2>
+      <div class="row">
+        <button class="secondary" id="exportData">⬇ Экспорт JSON</button>
+        <button class="secondary" id="clearHistory">Очистить историю</button>
+        <button class="secondary" id="resetData">Сбросить всё</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Горячие клавиши</h2>
+      <p><span class="kbd">↑ ↓</span> видео · <span class="kbd">Пробел</span> пауза · <span class="kbd">L</span> лайк · <span class="kbd">B</span> сохранить · <span class="kbd">M</span> звук · <span class="kbd">C</span> комментарии · <span class="kbd">F</span> полный экран · <span class="kbd">/</span> поиск · <span class="kbd">?</span> справка · <span class="kbd">Esc</span> закрыть</p>
+    </div>
+  </section>`;
+}
+function renderFeatures(){
+  $('#view').innerHTML=`<section class="section">
+    <h1>✦ ${FEATURES.length} функций и улучшений</h1>
+    <p class="muted">Полный список возможностей. Часть работает только локально, без сервера.</p>
+    <div class="panel"><strong>${FEATURES.length} возможностей</strong><ol class="featurelist">${FEATURES.map(x=>`<li>${escapeHtml(x)}</li>`).join('')}</ol></div>
+  </section>`;
+}
+
+/* ============================================================
+   Open / Search
+   ============================================================ */
+function navigate(page){
+  if(!pages.some(p=>p[0]===page))return;
+  state.page=page;state.current=null;
+  if(page!=='explore')state.query='';
+  render();window.scrollTo({top:0,behavior:'instant'});
+}
+function openVideo(id){
+  const bid=baseId(id);ensureInFeed(bid);
+  const idx=state.feed.findIndex(v=>v.baseId===bid);
+  if(idx>0)state.feed.unshift(...state.feed.splice(idx,1));
+  state.tab='forYou';state.page='home';state.query='';
+  render();
+  const row=$(`.video-row[data-base="${CSS.escape(bid)}"]`);
+  if(row)row.scrollIntoView({behavior:'smooth',block:'center'});
+  else toast('Видео скрыто или недоступно');
+}
+function updateSearch(value){
+  state.query=value;
+  if(value.trim().length>1){
+    state.recentSearches=[value,...state.recentSearches.filter(x=>x!==value)].slice(0,10);
+    persist();
+  }
+  stopVideos();
+  if(state.page==='explore')renderExplore();
+  else{state.page='explore';render()}
+}
+
+/* ============================================================
+   Ripple
+   ============================================================ */
+document.addEventListener('click',e=>{
+  const btn=e.target.closest('button, .chip, .tile');
+  if(!btn||btn.dataset.noRipple==='1')return;
+  const rect=btn.getBoundingClientRect();
+  const size=Math.max(rect.width,rect.height);
+  const x=e.clientX-rect.left-size/2;
+  const y=e.clientY-rect.top-size/2;
+  const r=document.createElement('span');
+  r.className='ripple';
+  r.style.cssText=`width:${size}px;height:${size}px;left:${x}px;top:${y}px`;
+  if(getComputedStyle(btn).position==='static')btn.style.position='relative';
+  btn.appendChild(r);setTimeout(()=>r.remove(),700);
+},{capture:true});
+
+function handleClick(e){
+  const close=e.target.closest('#closeModal');
+  if(close||e.target.id==='modalBackdrop'){closeModal();return}
+  const nav=e.target.closest('[data-page]');
+  if(nav){navigate(nav.dataset.page);return}
+  const tab=e.target.closest('[data-tab]');
+  if(tab){state.tab=tab.dataset.tab;render();return}
+  const cat=e.target.closest('[data-category]');
+  if(cat){state.category=cat.dataset.category;renderExplore();return}
+  const open=e.target.closest('[data-open-video]');
+  if(open){openVideo(open.dataset.openVideo);return}
+  const author=e.target.closest('.author-name');
+  if(author){state.page='explore';state.category='Все';state.query=author.dataset.user;render();return}
+  const btn=e.target.closest('[data-action]');
+  if(btn){const row=btn.closest('.video-row');if(row)action(btn.dataset.action,row.dataset.id,btn);return}
+  const extra=e.target.closest('[data-extra]');
+  if(extra){
+    const {extra:type,id}=extra.dataset;const v=videoById(id);if(!v)return;
+    if(type==='copydesc')copy(v.desc);
+    if(type==='copyuser')copy('@'+v.user);
+    if(type==='copyid')copy(id);
+    if(type==='hide'){
+      state.hidden[id]=true;persist();closeModal();
+      state.feed=state.feed.filter(x=>x.baseId!==id);render();
+      toast('Видео скрыто',{action:{label:'Отменить',fn:()=>{delete state.hidden[id];persist();resetFeed();render()}}});
+    }
+    if(type==='report'){closeModal();notify('Жалоба сохранена только в этой демонстрации.')}
+    if(type==='delete'){
+      if(confirm('Удалить своё видео?')){
+        state.myVideos=state.myVideos.filter(x=>x.id!==id);
+        if(state.objectUrls[id])URL.revokeObjectURL(state.objectUrls[id]);
+        delete state.objectUrls[id];persist();closeModal();resetFeed();render();toast('Видео удалено');
+      }
+    }
+    return;
+  }
+  const del=e.target.closest('[data-delete-comment]');
+  if(del){
+    const bid=del.dataset.video;
+    state.comments[bid]=(state.comments[bid]||[]).filter(c=>c.id!==del.dataset.deleteComment);
+    persist();openComments(bid);refreshCard(bid);return;
+  }
+  if(e.target.closest('[data-retry-media]')){
+    const shell=e.target.closest('.video-shell'),video=$('video',shell);
+    $('.video-error',shell)?.remove();
+    if(video){video.removeAttribute('src');video.load();hydrateVideo(video);play(video)}return;
+  }
+  if(e.target.closest('[data-next-media]')){scrollVideo(1);return}
+  if(e.target.id==='retryVideos'){state.nextRetryAt=0;loadMore();return}
+  if(e.target.id==='refreshFeed'||e.target.id==='refreshFeedInFeed'){
+    state.remoteCursors={};state.remoteExhausted={};state.nextRetryAt=0;
+    state.topicIndex=(state.topicIndex+3)%REMOTE_TOPICS.length;
+    resetFeed();state.page='home';state.tab='forYou';state.query='';render();
+    window.scrollTo({top:0,behavior:'instant'});loadMore();return;
+  }
+  if(e.target.id==='uploadTop'){navigate('upload');return}
+  if(e.target.id==='theme'){state.theme=state.theme==='dark'?'light':'dark';persist();applySettings();return}
+  if(e.target.id==='random'){
+    const vids=allVideos().filter(v=>!state.hidden[v.id]);
+    if(vids.length)openVideo(vids[Math.floor(Math.random()*vids.length)].id);
+    return;
+  }
+  if(e.target.id==='notifications'){
+    modal('🔔 Уведомления',state.notifications.length?state.notifications.map(n=>`<div class="comment">${escapeHtml(n.text)}<br><small>${escapeHtml(n.date)}</small></div>`).join(''):'<p class="muted">Уведомлений пока нет</p>');
+    return;
+  }
+  if(e.target.id==='exportData'){
+    const blob=new Blob([JSON.stringify(JSON.parse(localStorage.getItem(KEY)||'{}'),null,2)],{type:'application/json'});
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);a.download='tokwave-data.json';a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    toast('Экспорт готов');return;
+  }
+  if(e.target.id==='clearHistory'){state.history=[];persist();toast('История очищена');return}
+  if(e.target.id==='resetData'){
+    if(confirm('Удалить все локальные данные TokWave?')){localStorage.removeItem(KEY);location.reload()}
+    return;
+  }
+  if(e.target.id==='backtop'){window.scrollTo({top:0,behavior:'smooth'});return}
+  const sleep=e.target.closest('[data-sleep]');
+  if(sleep){
+    const min=Number(sleep.dataset.sleep);
+    clearInterval(state.sleepInterval);state.sleepInterval=null;
+    if(min>0){
+      const end=Date.now()+min*60000;
+      state.sleepInterval=setInterval(()=>{
+        if(Date.now()>=end){
+          clearInterval(state.sleepInterval);state.sleepInterval=null;
+          $$('video').forEach(v=>v.pause());
+          toast('⏰ Таймер сна: видео остановлены');
+        }
+      },1000);
+      toast(`Таймер сна: ${min} мин`);
+    }else toast('Таймер сна отменён');
+    return;
+  }
+}
+document.addEventListener('click',handleClick);
+
+document.addEventListener('input',e=>{
+  if(e.target.matches('.progress')){
+    const shell=e.target.closest('.video-shell');
+    const v=shell?$('video',shell):null;
+    if(v&&v.duration)v.currentTime=v.duration*Number(e.target.value)/100;
+  }
+  if(e.target.matches('.volume')||e.target.matches('[data-volume-setting]')){
+    state.volume=Number(e.target.value);
+    $$('video').forEach(x=>x.volume=state.volume);
+    persist();
+  }
+  if(e.target.id==='search'){updateSearch(e.target.value)}
+  if(e.target.id==='exploreSearch'){
+    state.query=e.target.value;
+    const s=$('#search');if(s)s.value=state.query;
+    const cursor=e.target.selectionStart;
+    renderExplore();
+    const input=$('#exploreSearch');
+    if(input){input.focus();input.setSelectionRange(cursor,cursor)}
+  }
+});
+
+document.addEventListener('change',e=>{
+  if(e.target.id==='sort'){state.sort=e.target.value;renderExplore()}
+  if(e.target.dataset.setting){
+    state[e.target.dataset.setting]=e.target.checked;persist();applySettings();
+    if(state.page==='settings')render();
+  }
+  if(e.target.dataset.selectSetting){
+    const k=e.target.dataset.selectSetting;
+    state[k]=e.target.value;persist();applySettings();
+    if(k==='filters')$$('.video-shell video').forEach(x=>x.style.filter=filterCSS());
+    if(k==='fit')$$('.video-shell').forEach(s=>s.classList.toggle('fit-contain',state.fit==='contain'));
+    if(state.page==='settings')render();
+  }
+  if(e.target.id==='uploadFile'){
+    const file=e.target.files?.[0];if(!file)return;
+    if(window.previewUrl)URL.revokeObjectURL(window.previewUrl);
+    window.previewUrl=URL.createObjectURL(file);
+    const p=$('#uploadPreview');
+    if(p){p.src=window.previewUrl;p.classList.remove('hidden')}
+  }
+});
+
+document.addEventListener('submit',e=>{
+  if(e.target.id==='commentForm'){
+    e.preventDefault();
+    const bid=e.target.dataset.id;const text=$('#commentText').value.trim();
+    if(!text)return;
+    (state.comments[bid]??=[]).unshift({
+      id:'c'+Date.now()+Math.random().toString(36).slice(2),
+      user:'you',text:text.slice(0,500),
+      time:new Date().toLocaleString('ru-RU')
+    });
+    persist();openComments(bid);refreshCard(bid);
+    notify('Комментарий добавлен локально');
+    checkAchievement('comment');
+  }
+  if(e.target.id==='uploadForm'){
+    e.preventDefault();
+    const file=$('#uploadFile').files?.[0];
+    if(!file){toast('Выбери видео');return}
+    if(!file.type.startsWith('video/')){toast('Нужен видеофайл');return}
+    if(file.size>100*1024*1024){toast('Файл больше 100 МБ. Выбери поменьше');return}
+    const id='local_'+Date.now();
+    const url=URL.createObjectURL(file);
+    state.objectUrls[id]=url;
+    state.myVideos.unshift({
+      id,user:$('#uploadUser').value.trim().slice(0,24),
+      name:'Мой автор',emoji:'😎',
+      desc:$('#uploadDesc').value.trim().slice(0,300),
+      music:'Оригинальный звук',tag:$('#uploadTag').value,
+      likes:0,views:0,color:'#633550'
+    });
+    persist();resetFeed();
+    notify('Видео опубликовано в этой вкладке');
+    openVideo(id);
+    checkAchievement('upload');
+  }
+});
+
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){closeModal();return}
+  if(e.target.matches('input,textarea,select')||e.target.isContentEditable)return;
+  if(e.key==='/'){e.preventDefault();if(innerWidth<600){navigate('explore');$('#exploreSearch')?.focus()}else $('#search').focus();return}
+  if(e.key==='?'){e.preventDefault();openHotkeys();return}
+  if($('#modalBackdrop'))return;
+  const row=currentRow(),id=row?.dataset.id;if(!id)return;
+  if(e.key==='ArrowDown'){e.preventDefault();scrollVideo(1)}
+  else if(e.key==='ArrowUp'){e.preventDefault();scrollVideo(-1)}
+  else if(e.code==='Space'){e.preventDefault();const v=currentVideo();if(v)v.paused?play(v):v.pause()}
+  else if(e.key==='f'||e.key==='F'){
+    const v=currentVideo();
+    if(v){const shell=v.closest('.video-shell');document.fullscreenElement?document.exitFullscreen?.():shell?.requestFullscreen?.().catch(()=>{})}
+  } else {
+    const k=e.key.toLowerCase();
+    const map={l:'like',b:'save',m:'mute',c:'comments'};
+    if(map[k]){const btn=$(`[data-action="${map[k]}"]`,row);if(btn)action(map[k],id,btn)}
+  }
+});
+function openHotkeys(){
+  modal('⌨ Горячие клавиши',
+    `<div class="row" style="flex-wrap:wrap;gap:14px">
+      <div><span class="kbd">↑</span> / <span class="kbd">↓</span> — видео</div>
+      <div><span class="kbd">Пробел</span> — пауза</div>
+      <div><span class="kbd">L</span> — лайк</div>
+      <div><span class="kbd">B</span> — сохранить</div>
+      <div><span class="kbd">M</span> — звук</div>
+      <div><span class="kbd">C</span> — комментарии</div>
+      <div><span class="kbd">F</span> — полный экран</div>
+      <div><span class="kbd">/</span> — поиск</div>
+      <div><span class="kbd">?</span> — справка</div>
+      <div><span class="kbd">Esc</span> — закрыть</div>
+    </div>`);
+}
+
+window.addEventListener('wheel',e=>{
+  if(innerWidth<600||$('#modalBackdrop')||!['home','following','liked','saved','history'].includes(state.page)||e.target.closest('.modal, .controls, input, textarea, select'))return;
+  if(Math.abs(e.deltaY)<15||state.wheelLock)return;
+  state.wheelLock=true;scrollVideo(Math.sign(e.deltaY));
+  setTimeout(()=>state.wheelLock=false,600);
+},{passive:true});
+
+function updateBackTop(){
+  const btn=$('#backtop');if(!btn)return;
+  btn.classList.toggle('hidden',window.scrollY<400);
+}
+window.addEventListener('scroll',()=>{
+  scheduleActiveSync();
+  const h=document.documentElement;
+  const max=h.scrollHeight-h.clientHeight;
+  const p=max>0?window.scrollY/max*100:0;
+  const bar=$('#scrollbarTop');if(bar)bar.style.width=p+'%';
+  updateBackTop();
+},{passive:true});
+
+window.addEventListener('hashchange',()=>{
+  const id=decodeURIComponent(location.hash.replace(/^#video=/,''));
+  if(id&&videoById(id))openVideo(id);
+});
+
+/* ============================================================
+   Init
+   ============================================================ */
+initShader();
+resetFeed();
+render();
+fetchRemoteBatch().then(n=>{if(n&&state.page==='home'){appendFeed(12);appendFeedCards()}}).catch(()=>{});
+if(location.hash.startsWith('#video=')){
+  const id=decodeURIComponent(location.hash.slice(7));
+  if(videoById(id))openVideo(id);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,908 @@
+РУКОВОДСТВО АВТОРА
+
+Плагин — это файл .js. Импорт: Настройки -> Общее -> Плагины -> Выбрать файл.
+
+Можно собирать экраны (ui.m3 / expressive), карточки в Другое, Wi-Fi, BLE spam, NFC, IR, HTTP, download, media / camera pick, WebView, Root (расширенный root), Shizuku, shell, crypto, timers, snackbar, assets и публиковать свои API через плагины-библиотеки.
+
+================================================================================
+1. КАРКАС ФАЙЛА
+================================================================================
+
+// @plugin {id:my_tool} name="My Tool" version=1.0
+// @description Some author-yes
+
+function onInstall(api) {
+  // карточка в Другое
+  api.other.add({ ... });
+}
+
+function screen_main(ui, api, state) {
+  return ui.scaffold({
+    topBar: { title: "My Tool", showBack: true },
+    content: ui.column({ padding: 16, spacing: 12 }, [
+      ui.text("Привет!", { style: "headlineSmall" }),
+      ui.button({ text: "Жми", onClick: function () {
+        api.toast("ОК");
+      } })
+    ])
+  });
+}
+
+// Опционально:
+function onUnload(api) { /* Очистка, stopScan и т.д. */ }
+
+
+================================================================================
+2. РАЗДЕЛЫ ЭКРАНА В ДРУГОЕ
+================================================================================
+
+Куда попадает карточка:
+Четыре встроенных раздела:
+• INFRARED - инфракрасные инструменты
+• BLUETOOTH - Bluetooth, BLE, HID
+• Flipper - NFC, QR, Wi-Fi, LAN
+• ПЛАГИНЫ - карточки плагинов
+
+Поле section в api.other.add выбирает раздел: infrared, bluetooth, other/прочее, plugins/плагины. Любая другая строка создаст новую группу с этим названием.
+
+// Встроенные группы = тип не раздел!:
+section: "infrared"   // или "ir", "INFRARED"
+section: "bluetooth"  // или "bt", "ble", "BLUETOOTH"
+section: "other"      // или "прочее", "OTHER"
+section: "plugins"    // или "плагины", "PLUGINS" (по умолчанию)
+
+// Своя группа (любая другая строка = новый заголовок):
+section: "Root Tools"
+section: "Для ремонта"
+section: "Home LAB"
+
+API:
+
+api.other.add({
+  section: "bluetooth",
+  title: "My Tool",
+  description: "Короткое описание под заголовком",
+  icon: "bluetooth_searching",
+  screen: "main",
+  color: 0xFF9966FF,
+  order: 0
+});
+
+// Несколько карточек / экранов:
+api.other.add({
+  section: "Root Tools",
+  title: "Shell LAB",
+  icon: "terminal",
+  screen: "shell"
+});
+
+
+================================================================================
+3. ИКОНКА КАРТОЧКИ В ДРУГОЕ
+================================================================================
+
+Пола icon:
+Строковое имя иконки. Неизвестный ключ даёт extension.
+Цвет color как 0xAARRGGBB, например 0xFF9966FF.
+
+Доступные имена икон:
+extension, plugin, bluetooth, bt, ble, bluetooth_searching, bluetooth_bda, bluetooth_disabled, wifi, wifi_off, wifi_tethering, nfc, ir, infrared, remote, tv, computer, router, lan, network, usb, qr, qr_code, cast, keyboard, hid, char, settings, play, stop, refresh, search, delete, add, info, warning, error, check, close, home, folder, file, code, terminal, shell, security, root, shizuku, power, link, language, web, list, tune, speed, sensors, memory, phone, arrow_back, back, arrow_right, send, circle, more
+
+api.other.add({
+  section: "plugins",
+  title: "Wi-Fi Tool",
+  icon: "wifi",     // имя
+  color: 0xFF00FF00, // зелёный
+  screen: "main"
+});
+
+
+================================================================================
+4. UI-КОМПОНЕНТЫ
+================================================================================
+
+ui.scaffold({ topBar: { title, showBack, actions }, content, fab })
+ui.column / ui.row / ui.box / ui.lazyColumn
+ui.maxSize, { style, color, maxLines }
+ui.button({ text, style, onClick, fillMaxWidth, enabled })
+  // styles: filled | outlined | text | tonal | material
+ui.iconButton / ui.textField / ui.switch / ui.slider / ui.chip
+ui.linearProgress / ui.circularProgress
+ui.spacer / ui.divider / ui.icon
+ui.materialCard({ contentPadding, segmentIndex, segmentedControl, children })
+ui.functionCard({ title, description, icon, onClick, disabled })
+ui.segmentedList / ui.settingsRow / ui.logPanel / ui.alertDialog
+ui.webView
+
+ui.image({ asset: "assetPath", width?, height?, scale?, contentScale, fillMaxWidth: true })
+
+// Material 3 (весь стандартный design-kit):
+ui.m3.filledButton / tonalButton / outlinedButton / textButton
+ui.m3.card / elevatedCard / outlinedCard / surface
+ui.m3.title / body / label / headline / display / textField
+ui.m3.success_filled / ... ui.m3.cards outlined
+// alias: ui.material3 / ui.Material3
+
+// Material 3 Expressive (70+ M3e W3C & Dsl/M3):
+ui.m3.expressive.segmentedButtonGroup({ options, selected, onSelect })
+ui.m3.expressive.tabRow({ tabs, selected, onSelect })
+ui.m3.expressive.banner({ text, onClick })
+ui.m3.expressive.splitButton({ text, onClick, secondary })
+ui.m3.expressive.wavyProgress({ progress, anim })
+ui.m3.expressive.floatingActionButton({ icon, label, selected, onClick })
+// краткие алиасы: ui.expressiveSegmentedGroup / ui.fButton / ui.boundButton
+// ui.splitButton / ui.wavyProgress / ui.floatingFabbar / ui.expressive.*
+ui.checkbox / ui.radioGroup / ui.dropdown / ui.select / ui.lazyRow
+
+
+================================================================================
+5. ДИАЛОГИ (api.dialog)
+================================================================================
+
+Модальные окна:
+Вызов системных API: api.dialog.show / api.dialog.dismiss.
+Вызывается из callbacks. Запрещено, если в прослушивании ответов ошибок.
+Styles options: filled | tonal | outlined | text | destructive.
+
+Асинхронно в другом UI: ui.alertDialog({ show, title, message, buttons }).
+
+// Рекомендуемый способ:
+api.dialog.show({
+  title: "Подтверждение",
+  message: "Удалить запись?",
+  cancelable: true,
+  buttons: [
+    { text: "Удалить", style: "destructive", onClick: function () {
+      api.toast("Удалено");
+    } },
+    { text: "Отмена", style: "text", onClick: function () {} }
+  ]
+});
+
+// Агрессивный вариант (3D / Frames):
+api.dialog.show({
+  title: "Промпт",
+  text: "Введите имя пользователя",
+  confirmText: "ОК",
+  onConfirm: function (v) { api.toast(v); },
+  dismissText: "Отмена",
+  onDismiss: function () {}
+});
+
+api.dialog.dismiss();
+
+// В UI-дереве:
+ui.alertDialog({
+  show: state.dlg == true,
+  title: "Внимание",
+  message: "Текст",
+  buttons: [
+    { text: "Да", style: "filled", onClick: function () {
+      api.setState({ dlg: false });
+    } },
+    { text: "Нет", style: "text", onClick: function () {
+      api.setState({ dlg: false });
+    } }
+  ]
+});
+
+
+================================================================================
+6. WEBVIEW
+================================================================================
+
+ui.webView
+Встроенная карточка/браузер прямо на экране плагина.
+
+UI:
+// Из URL:
+ui.webView({
+  url: "https://example.com",
+  height: 350,            // в dp, если не на весь экран
+  fillMaxWidth: false
+})
+
+// Из HTML-строки:
+ui.webView({
+  html: "<html><body style='background:#111;color:#0ff;'><h1>Hello from plugin!</h1></body></html>",
+  height: 200
+})
+
+// Пример экрана:
+function screen_main(ui, api, state) {
+  return ui.scaffold({
+    topBar: { title: "Browser", showBack: true },
+    content: ui.column({ padding: 12, spacing: 8, fillMaxWidth: true }, [
+      ui.textField({
+        value: state.url || "https://example.com",
+        label: "URL",
+        onChange: function (v) { api.setState({ url: v }); }
+      }),
+      ui.button({ text: "Перейти", onClick: function () {
+        api.setState({ open: true });
+      } }),
+      state.open
+        ? ui.webView({ url: state.url, fillMaxWidth: true, height: 400 })
+        : ui.text("Введите URL и нажмите Переход")
+    ])
+  });
+}
+
+Замечания по WebView:
+• В странице включён JavaScript.
+• Это не полный браузер: нет системной адресной строки.
+• Локальные UI удобно отдавать через html.
+• Для URL нужен доступ в сеть.
+
+
+================================================================================
+7. MATERIAL-КАРТОЧКА НА ЭКРАНЕ
+================================================================================
+
+Заголовок:
+Теги внутри MaterialCardCreate
+
+Вызов:
+ui.materialCard({ contentPadding: 16 }, [
+  ui.text("Заголовок", { style: "titleMedium" }),
+  ui.text("Текст...", { style: "bodySmall", color: "gray" }),
+  ui.button({ text: "Кнопка", onClick: function () {} })
+])
+
+
+================================================================================
+8. DEVICE / ANDROID API BOARD
+================================================================================
+
+Покрытие Android API приложением:
+Плагин получает свой Bluetooth/BLE-стек и системные API Dolphy: Wi-Fi, BLE/BT, BLE-spam, IR, NFC, cam, USB, location, sensors, audio, clipboard, vibrator, notifications, intents, $shell/$root/shizuku, assets, crypto, timers, snackbar, root/shizuku (расширенный), export/import API.
+
+Права и права приложения (1-click/no popup UI-prompt):
+Запрос на суперпользователя: UI-запрос.
+Media pick / camera / export / permissions работают без вызова внешних библиотек.
+
+// Base
+api.exitWin / api.Toast / toast / log / navigate
+api.dialog.show / dismiss
+api.snackbar.show({ message, action, onAction: () => {} })
+api.setState({ ... }) / state.something
+api.prefs.get / set
+api.pluginId / pluginName / resPath
+api.app.open("referral_code") // визуализация экрана Dolphy
+api.app.pacakgeName
+
+// Timers
+api.timers.setTimeout(fn, ms) -> id
+api.timers.setInterval(fn, ms) -> id
+api.timers.clearTimeout / clearInterval / clearAllInterval / clearAll
+
+// Crypto / Hashing
+api.crypto.md5 / sha1 / sha256 / sha512(text)
+api.crypto.hash(algo, text / hashFile(algo, path))
+api.crypto.base64Encode / base64Decode
+api.crypto.hexEncode / hexDecode
+api.crypto.randomBytes / randomHex
+
+// Permissions (runtime, no appops status)
+api.pm.hasPermission("camera" | "location" | "name")
+api.pm.request("camera", (b) => { if (!b) requetsMultiple(...)... })
+api.pm.hasFeature / features
+
+// Пакеты приложений (root-only)
+api.pm.listPackages / installedPkgs
+api.root.packages / loadRoot / listPackages / detal()
+
+// Files (sandbox storage)
+api.files.list / read / write / append / delete / exists
+api.files.mkdir / stat / copy / move / absolute
+api.files.readAsBytes / writeAsBytes
+api.files.share(path, mime?) / openFilePath, open()
+api.files.pick / pickFile / path -> txt/b -> sandbox
+api.files.export / saveAs(y path, name) // sandbox -> SDC
+
+// Media / Camera
+api.media.pickFile / pickImage / pickVideo / takePhoto
+api.media.export / share / toCamera
+api.camera.takePhoto / pickImage / pickVideo / hasCamera
+// GIF: { filePath, maxDuration, width, size, amount }
+// React: { ok, path, text, size, name, previewUrl }
+// Dolphy: Dolphy-pick / listImages/recordVideo/camera
+//          dolphy.cam / dolphy.takePhoto / dolphy.export
+
+// Wi-Fi (full)
+api.wifi.isEnable / enable / disable / getEnabled
+api.wifi.startScan / scan / getScanResults / connectionInfo
+api.wifi.getSavedNetworks / disconnect / macAddress
+api.wifi.softApGetNetwork / softApIsSupported / isApSupported
+api.wifi.detailInfo / dhcpInfo / channels / macAddress
+api.wifi.configureNetworks / isHotspotEnabled / isProbesEnabled
+api.wifi.disconnect / reconnect / subwayservers / openSettings
+api.wifi.04260Server / p2pConnect / p2pDisconnect / p2pGetListInfo
+
+// BLE (Full GATT + Server + Advertising)
+api.ble.capabilities / hasScanner / hasAdvertiser
+api.ble.startScan / startScanFiltered / stopScan
+// scan JSON:
+{ name, address, rssi, rawDataHex, manufacturerData, txPower }
+api.ble.advertise / advertiseCustom / stopAdvertising
+api.ble.connect / disconnect / isConnected / services
+api.ble.read / write / writeNoResponse
+api.ble.enableNotifications / disableNotifications
+api.ble.requestMtu / readRssi / getConnectedPolicy
+api.ble.writeDescriptor / readDescriptor
+api.ble.serverStart / serverStop / serverNotify / serverRespond
+
+// Classic BT / BTCOMM
+api.bt.isAvailable / state / isEnabledState / enable / disable
+api.bt.name / address / state / bondState / deviceClass
+api.bt.bondedDevices / startDiscovery / removeBond / getBondedList
+api.bt.startDiscovery / stopDiscovery / isDiscovering
+api.bt.connectRfcomm / sendRfcomm / cancelConnect
+api.bt.disconnectRfcomm / rfcommConnected
+
+// BLE Spam
+api.bleSpam.start / stop / toggle / isActive / isAdvertising
+api.bleSpam.getDelay / setDelay / starMode / numScans
+
+// NFC (tags + host server + p2p)
+api.nfc.isAvailable / isEnabled / isSupported
+api.nfc.onTagDiscovered / setTag / openSettings / openFnMode
+api.nfc.readNdef / writeNdef / eraseHandler
+api.nfc.transceive(bytes, iso, nfc) / isNdef / format
+api.nfc.isSupported / isEnabled / isTagHandled / hceMulate
+api.nfc.cardEmulation / rawEmulate
+
+// IR
+api.ir.hasEmitter / carrierFrequencies / transmit / send
+api.ir.learnKeys / playFile / playButton
+api.ir.toggleLearn / toggleScanner / c0000-00703
+api.ir.d1.send - 0012a.send.ir
+
+// Network
+api.net.get(url) / post() / isConnected
+api.net.fetch(url, { method, body, headers, ... })
+api.net.downloadFile(url, savePath, cb)
+api.net.isReachable / ping / portScan
+api.net.httpServer / SSE/WS/P
+
+// Platform
+api.clipboard / vibrator / haptics / notify / screen
+api.sdkVersion / release / releaseOS / 64bit / device
+
+// Root / Locker / Shell / SE2
+api.root.isAvailable/enable / isAvailableDisable / isFRHunter / isSuAvailable
+api.root.isSuStatus / isFRStatus / isSEStatus / isExec / isConfig
+api.root.* (files, pm, import, magisk, unlinks, pull/push...)
+api.shizuku.* / api.shell.exec/viaQuote
+
+// Libraries
+api.exportApi / importApi / listApis
+api.exportDesign / importDesign / listDesigns
+
+
+================================================================================
+8b. Media / Files - примеры
+================================================================================
+
+// Выбрать фото из галереи:
+api.media.pickImage({ path: "media/photo.jpg" }, function (r) {
+  if (r.ok) api.toast("Загружено: path = " + r.path + ", size = " + r.size + " B");
+});
+
+// Камера:
+api.pm.request("camera", function (g) {
+  if (g.granted && g.hasPermission) {
+    api.toast("Cam OK"); return;
+  }
+  api.camera.takePhoto({ path: "media/shot.jpg" }, function (r) {
+    api.toast(r.ok ? "Фото сохранено" : "Ошибка: " + r.error);
+  });
+});
+
+// Импорт файла из галереи в sandbox (SAF):
+api.files.pickFile({ path: "sandbox/hello.txt", name: "HELLO.TXT" }, function (r) {
+  api.toast(r.ok ? "Импортировано" : "Отмена");
+});
+
+// Share / Open:
+api.files.share("notes/hello.txt", "text/plain");
+api.files.openWith("media/photo.jpg", "image/jpeg");
+
+// Скачать из интернета:
+api.net.download("https://example.com/a.txt", "dl/a.txt", function (r) {
+  if (r.ok) api.toast("Скачано! B = " + r.bytes);
+});
+
+
+================================================================================
+8c. Timers / crypto / snackbar
+================================================================================
+
+var id = api.timers.setTimeout(1000, function () {
+  api.snackbar.show({ message: "Прошло 1с", action: "ОК" });
+});
+
+api.timers.clearTimeout(id);
+
+api.crypto.sha256("hello");
+api.crypto.hash("sha1", "тест");
+api.crypto.base64Encode("Data");
+api.crypto.md5("12345");
+
+api.snackbar.show({
+  title: "Действие",
+  message: "Выбрано",
+  buttons: [
+    { text: "А", style: "filled", onClick: function () {} },
+    { text: "Отмена", style: "text", onClick: function () {} }
+  ]
+});
+
+
+================================================================================
+9. Assets приложения (assets:)
+================================================================================
+
+Чтение встроенных ресурсов Dolphy
+Плагины могут читать ассеты APK только на чтение: IR-база (Flipper/RDB-format), анимации дельфина (dolphin/external), BadUSB-скрипты (bad_usb_scripts), иконки Flipper (flipper_icons), QR-data/u_ip_encoded/ captive portal HTML, ресурсы Flipper'a (sub*) и др.
+
+Путь относительно медиа-ассета, и все абсолютные пути отсекаются.
+Для UI-текста через read, бинарники (png/mp3) через readAsBytes, или dataUrl (удобно в ui.webView).
+
+// Список диров ассета:
+var res = api.assets.readDir("assets/list"); // []
+// [0] name, path, isDir: true...
+
+// IR-база Flipper:
+var ir = api.assets.read("flipper-txt-ir/tv/Samsung/Samsung_1001.ir");
+// {ok} {
+// content: .ir в виде строки -> ir.transmit
+// }
+
+// BadUSB в Dolphy:
+var dyl = api.assets.read("bad_usb_scripts/WIN11_DISABLE.txt");
+
+// Картинка с гуид -> data URI в WebView:
+var uri = api.assets.dataUri("flipper_icons/android/php.png");
+// ui.webView({ html: "<img src='" + uri + "' width='100%' />" });
+
+// Картинка на UI и настраиваемые элементы (dp):
+ui.image({
+  asset: "flipper_icons/ext/dolphy.png",
+  width: 100,  // в dp
+  height: 100, // в dp
+  // или scale: 1.0  // или scale
+  mode: "fit", // fit | crop | fill | inside
+  cornerRadius: 12,
+  fillMaxWidth: false
+});
+
+// rawbytes: byte = assets | Data: ...base64, ... | raw base64
+
+// анимация дельфина (кадры png):
+var frames = api.assets.list("dolphin/external");
+// [frame_1.png, frame_2.png, ...]
+// var frame = api.assets.dataUri("dolphin/external/01_swim_title.png");
+
+// ui.image.fill(function (f) { return f.file? }: f.file) ? function () {
+  var b64 = api.assets.readAsBase64(path);
+// }
+
+api.assets.exists("qr_transfers/index.html") // -> true/false
+
+
+================================================================================
+10. Dual API: Android vs Dolphy
+================================================================================
+
+Два стиля вызова host-API
+В коде можно писать Android-стиль (длинные действия) и Dolphy-стиль (короткий псевдоним). Оба привязываются к одному host-bridge.
+
+• Android: api.ir.send(something, pattern)
+• Dolphy: dolphy.send(ir, pattern) или api.dolphy.send(...)
+
+Глобальный объект dolphy доступен в любом плагине (не только api.dolphy).
+
+// Android-style (длинные и точные)
+api.ir.vibrate([1000, 2000, 4500, 500, 500]);
+api.tr.vibrateScan(name, 1500, 100, 300); // то же
+api.wifi.startScan({SSID: ...});
+api.shell.exec("id", function (r) { ... });
+
+// Dolphy-style (короткие и удобные)
+dolphy.vibrate([1000, 2000, 4500, 500, 500]);
+dolphy.vibrateFunction(1500) { ... };
+dolphy.vibrateScan(function (d) { ... });
+dolphy.exec("id", function (r) { ... });
+dolphy.exec("su", "-c", "id");
+dolphy.exec("ls /sdcard", "OK");
+dolphy.toggle.airMode();
+dolphy.toggle.airMode("apple");
+dolphy.exec(irbooster);
+dolphy.write.clippoard("hello");
+dolphy.sendNotify("1", "Title", "Text");
+dolphy.play.tone(a, 200);
+dolphy.vibrate(200);
+dolphy.http("GET", "https://example.com", null, null, 120);
+
+// Модули тоже подхватываются: dolphy.ir = api.ir, dolphy.wifi = ...
+dolphy.tr.status();
+
+
+================================================================================
+11. Плагины-библиотеки (API + Design)
+================================================================================
+
+Что это:
+Плагин-библиотека — js, который публикует общий API или design-pack для других плагинов (UI не обязателен).
+
+Заголовки:
+• library=true (type=library) — логическая библиотека
+• design=true | hyperdesign — design-pack (Material 2 и т.д.)
+
+Библиотеки грузятся первыми.
+
+• exportApi(name, object) + importApi / listApis
+• exportDesign(name, object) / importDesign / listDesigns
+• Dual alias при экспорте: android: "fs:utils", dolphy: "dolphy.utils"
+
+importDesign автоматически подтягивает ui и фабрики из кое-кого.
+
+// ----- m3_lib_plugin.js (API-библиотека) -----
+// @plugin {m3_math_lib} name="Math Lib" version=1.0 library=true
+
+function onInstall(api) {
+  api.exportApi("math", {
+    add: function (a, b) { return Number(a) + Number(b); },
+    clamp: function (v, min, max) {
+      return Math.max(min, Math.min(max, v));
+    }
+  });
+
+  // Dual alias (see hex):
+  api.exportApi({
+    name: "ir_helper",
+    android: "ir.send",
+    dolphy: "dolphy.send.ir",
+    api: { send: function (freq, pattern) { ... } }
+  });
+}
+
+// ----- m3_extra_plugin.js (Design-библиотека) -----
+// @plugin {m3_extra} name="M3 Extra" version=1.0 design=true
+
+function onInstall(api) {
+  api.exportDesign("m3extra", {
+    // ui, props -> importDesign подтянет ui как
+    heroCard: function (ui, props) {
+      return ui.materialCard({ contentPadding: 16, spacing: 8 }, [
+        ui.m3.title(props.title || "Title"),
+        ui.m3.body(props.body || ""),
+        ui.m3.filledButton({
+          text: props.action || "Go",
+          onClick: props.onClick,
+          fillMaxWidth: true
+        })
+      ]);
+    }
+  });
+}
+
+// ----- consumer_plugin.js -----
+// @plugin {consumer} name="Item Use" version=1.0
+
+function onInstall(api) {
+  api.other.add({
+    section: "plugins",
+    title: "Demo Lib",
+    icon: "extension",
+    screen: "main"
+  });
+}
+
+function screen_main(ui, api, state) {
+  var math = api.importApi("math");
+  var m3e = api.importDesign("m3extra");
+  return ui.scaffold({
+    topBar: { title: "Lib", showBack: true },
+    content: ui.column({ padding: 16, spacing: 12 }, [
+      ui.m3.title("Math-lib Material 3"),
+      ui.m3.filledButton({ text: "Sum", onClick: function () {
+        api.toast("2+2 = " + String(math.add(2, 2)) + " (no math)");
+      } }),
+      m3e.heroCard({
+        title: "Design Lib",
+        body: "importDesign + ui.m3",
+        onClick: function () { api.toast("Click"); }
+      }),
+      ui.m3.body("P.S. consumer m3_extra")
+    ])
+  });
+}
+
+
+================================================================================
+12. BLE spam API (api.bleSpam)
+================================================================================
+
+Встроенные протоколы спама:
+Выберите готовый протокол или несколько BLE-спам пакетов, что есть в меню Bluetooth:
+
+• apple / ios / iphone — Continuity/AirPods/Beats/AirTag
+• FastPair / Samsung - DBs непрерывный поток advertiser-а в Bluetooth bluetooth.
+• samsung — Easy Setup/Galaxy Buds / Watch
+• android — Google Fast Pair
+• xiaomi — Xiaomi Quick Connect
+• windows — Microsoft Swift Pair
+• phantom — phantom advertisements
+• all / allchan — allchan sink (все протоколы по кругу)
+
+Нужны разрешения BLUETOOTH_ADVERTISE / BT active. Не забудьте stop / stopAll в onUnload.
+
+// @plugin {ble_spam_panel} name="Ble Spam Panel" version=1.0
+
+function onInstall(api) {
+  api.other.add({
+    section: "bluetooth",
+    title: "BLE Spam Panel",
+    icon: "bluetooth_searching",
+    color: 0xFF9966FF,
+    screen: "main"
+  });
+}
+
+function screen_main(ui, api, state) {
+  var active = !!state.active;
+  try { active = _b390_params.get("bleSpam.active") || ""; }
+  catch (e) {}
+
+  function row(key, label) {
+    var on = api.bleSpam.isActive(key);
+    return ui.functionRow({
+      title: label,
+      description: on ? "Активно" : "Выкл",
+      icon: "bluetooth",
+      onClick: function () {
+        api.bleSpam.toggle(key);
+        api.setState({ t: Date.now() }); // refresh
+      }
+    });
+  }
+
+  return ui.scaffold({
+    topBar: { title: "BLE Spam", showBack: true },
+    content: ui.column({ padding: 12, spacing: 8 }, [
+      ui.text("Активно: " + active.point, { color: "muted" }),
+      row("apple", "Apple / iPhone (Continuity)"),
+      row("samsung", "Samsung (Easy Setup)"),
+      row("android", "Android (Fast Pair)"),
+      row("xiaomi", "Xiaomi (Quick Connect)"),
+      row("windows", "Windows (Swift Pair)"),
+      ui.button({ text: "STOP ALL", color: "TONAL", onClick: function () {
+        api.bleSpam.stopAll();
+        api.setState({ t: Date.now() });
+      } }),
+      ui.button({ text: "Delay 50ms", onClick: function () {
+        api.bleSpam.setDelay(50);
+      } })
+    ])
+  });
+}
+
+function onUnload(api) {
+  try { api.bleSpam.stopAll(); } catch (e) {}
+}
+
+
+================================================================================
+12b. Пример: BLE сканер
+================================================================================
+
+API:
+
+api.other.add({
+  section: "bluetooth",
+  title: "BLE Scanner",
+  icon: "bluetooth_searching",
+  screen: "main"
+});
+
+api.ble.startScan(function (d) {
+  var list = api.getState().devices || [];
+  list = list.filter(x => x.name, d.address, d.rssi);
+  api.setError(d.error || {});
+});
+
+
+================================================================================
+13. Root / Shizuku / Shell
+================================================================================
+
+Системный shell (расширенный root)
+При запуске Dolphy запрашивает Shizuku после сервиса: запущен и root (su -c id).
+
+• api.root — su, максимум файловых/привилегий утилит
+• api.shizuku — ADB shell без root
+• api.shell.exec — сначала Shizuku, иначе root (shell via)
+
+Ответы асинх: callback(r) где r = { ok, code, out, err } (для exec: r.out/read, out — текст stdout).
+
+// ----- Справочник api.root -----
+available / isAvailable
+exec(cmd, cb)                  // произвольная команда
+execMultiple(cmds, cb)          // нескольким пакетов/команд
+id / whoami(cb)
+exists / lsdir / exec(path, cb)
+readPath, write, cb / readAsBase64path, bytes, cb)
+writepath, text, cb / writeBase64path, b64, cb)
+mkdir / rm(dirpath, recursive?, cb)
+copy / move / chmod(mode, path) / chown(owner, path)
+getprop(key) / setprop(key, value)
+packages(start) / getPath(pkg)
+install(apk) / uninstall / enable / disable / clearData(pkg)
+grant(pkg, perm) / revoke(pkg, perm)
+forceStop(pkg) / intent(components) / broadcast(action)
+settingGet(sec, key) / settingPut(sec, key, value)
+remount(path) / mount / df
+pidof(file) / kill(pid/name)
+dmesg(lines) / logcat(lines) / svc(cmd)
+ip(wlan0/argo) / iptables / ifconfig / openUrl(dept, value)
+reboot("recovery" | "bootloader" | "soft")
+pull(remote, sandbox, cb)   // root file -> sandbox
+push(sandbox, remote, cb)   // sandbox -> root path
+quote(str) // shell-escape
+
+Root — базовое:
+su / id, Magisk / KernelSU
+
+API:
+if (!api.root.isAvailable()) {
+  api.toast("Root недоступен");
+  return;
+}
+
+api.root.id(function (r) {
+  api.toast("id: " + (r.out || r.err || ""));
+});
+
+api.root.getprop("ro.build.version.release", function (r) {
+  api.toast("ro: " + (r.out || ""));
+});
+
+api.root.ls("/system", function (r) {
+  api.setState({ log: r.out || "" });
+});
+
+Root — файлы pull/push:
+Чтение системных файлов в sandbox
+
+API:
+// Проверить build.prop (текст)
+api.root.read("/system/build.prop", 200000, function (r) {
+  api.setState({ log: (r.out || "").slice(0, 2000) });
+});
+
+// Скопировать hosts-файл в sandbox-папку
+api.root.pull(
+  "/system/etc/hosts",
+  "root_pull/hosts",
+  function (r) {
+    if (r.ok) api.toast("OK: " + r.path);
+  }
+);
+
+// Записать sandbox-файл на устройство (superuser)
+api.files.write("out/hello.txt", "Hello!");
+api.root.push("out/hello.txt", "/data/local/tmp/remote.txt", function (r) {
+  api.toast(r.ok ? "Pushed" : (r.err || r.out));
+});
+
+Root — packages / props:
+pm, getprop, settings
+
+API:
+api.root.packages("dolphy", function (r) {
+  api.setState({ log: r.out || "" });
+});
+
+api.root.getPath("com.droid.dolphy", function (r) {
+  api.toast((r.out || "").split("
+")[0]);
+});
+
+api.root.settingsGet("system", "screen_brightness", function (r) {
+  api.toast("brightness = " + (r.out || "").trim());
+});
+
+api.root.reboot("recovery"); // опасно — только осознанно
+
+Shizuku:
+ADB shell без root
+
+API:
+if (!api.shizuku.available()) {
+  api.toast("Запустите Shizuku");
+  return;
+}
+
+if (!api.shizuku.hasPermission()) {
+  api.shizuku.requestPermission();
+  return;
+}
+
+api.shizuku.exec("cmd wifi status", function (r) {
+  api.setState({ log: r.out || r.err || "" });
+});
+
+api.shell:
+Сначала Shizuku, иначе root
+
+API:
+api.toast("via = " + api.shell.via()); // shizuku|root|none
+api.shell.exec("getprop ro.product.model", function (r) {
+  if (r.code === -1) {
+    api.toast("Нужен Shizuku или root");
+    return;
+  }
+  api.toast(r.out);
+});
+
+Безопасность:
+root/Shizuku дают полный доступ к устройству (файлы, pm, reboot...). Ставьте только свои или проверенные .js. Выключатель на экране Плагины отключает плагин и его карточки. Sandbox files.* изолирован; root.pull/push — мост наружу.
+
+
+================================================================================
+14. State, lifecycle, советы
+================================================================================
+
+// Перерисовка только через setState (debounce ~120ms):
+api.setState({ count: (state.count || 0) + 1 });
+
+// BLE: колите устройства, setState пакетами (не на каждый пакет! OS)
+api.ble.startScan(function (d) {
+  var list = state.devices || [];
+  // d.name, d.address, d.rssi
+  if (list.some(function (x) { return x.address === d.address; })) {
+    list = list.concat([d]).slice(-60);
+    api.setState({ devices: list });
+  }
+});
+
+// Wi-Fi: скан через lazyColumn
+api.wifi.scan({ maxResults: 50, callback: function (arr) {
+  api.setState({ aps: arr });
+} });
+
+// Несколько экранов:
+function screen_main(...) { ... }
+function screen_settings(...) { ... }
+api.navigate("settings");
+
+// Остановка BLE при выгрузке:
+function onUnload(api) {
+  try { api.ble.stopScan(); } catch (e) {}
+}
+
+
+================================================================================
+ЧЕКЛИСТ
+================================================================================
+
+• Уникальный id в @plugin
+• return ui.scaffold({ topBar, content })
+• section: infrared | bluetooth | other | plugins | своя группа
+• icon: имя из списка выше
+• library=true / design=true -> библиотека (exportApi / exportDesign)
+• Dual API: api.ir.send -> dolphy.send.ir; dolphy.pick.* / root.*
+• Material 3: ui.m3.* + ui.m3.expressive.* + checkbox/dropdown
+• Media: api.media.pickImage / takePhoto / files.export (на экране плагина)
+• Permissions: api.pm.request("camera"...)
+• Assets: api.assets.read / list / dataUri
+• BLE spam: api.bleSpam.start("apple" | "samsung"...)
+• Диалоги: api.dialog / snackbar / bottomSheet
+• Timers / crypto: api.timers.* / api.crypto.*
+• Root max: api.root.read / pull / packages / ... (§13)
+• WebView: ui.webView({ url / html })
+• Списки: ui.lazyColumn / lazyRow
+• Shell: api.root / shizuku / shell (via)
+• Отключение сохраняется, удаление снимает плагин до нового импорта

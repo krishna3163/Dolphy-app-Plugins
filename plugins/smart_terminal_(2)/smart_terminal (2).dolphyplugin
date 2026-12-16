@@ -1,0 +1,827 @@
+__id__ = "smart_terminal"
+__name__ = "Smart Terminal"
+__version__ = "1.8.1"
+__author__ = "dzemikreal"
+__icon__ = "rounded:terminal"
+__description__ = "Несколько терминалов через Root или Shizuku с Ctrl+C и живым выводом"
+__permissions__ = ["root", "shizuku"]
+
+import base64
+import colorsys
+import json
+import re
+import threading
+import time
+import uuid
+
+MODES = ["Root", "Shizuku", "Обычный"]
+MAX_TERMS = 8
+MAX_OUTPUT = 30000
+MAX_HISTORY = 50
+MAX_SNIPPETS = 30
+PALETTE = [
+    ("Стандарт", ""),
+    ("Розовый", "#F48FB1"),
+    ("Голубой", "#4FC3F7"),
+    ("Зелёный", "#81C784"),
+    ("Оранжевый", "#FFB74D"),
+    ("Фиолетовый", "#B39DDB"),
+    ("Красный", "#EF5350"),
+    ("Жёлтый", "#FFF176")
+]
+DEFAULT_SNIPPETS = [
+    "ls -la",
+    "pwd",
+    "id",
+    "df -h",
+    "ps -A",
+    "getprop ro.product.model",
+    "dumpsys battery",
+    "pm list packages -3"
+]
+POLL_DELAY = 0.7
+TMP = "/data/local/tmp/.dolphy_term_"
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+ACCESS_DENIED = re.compile(
+    r"permission denied|operation not permitted|access denied|not permitted|eacces|eperm",
+    re.IGNORECASE
+)
+
+
+def quote(value):
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def clean(text):
+    text = ANSI.sub("", text).replace("\r\n", "\n")
+    return "\n".join(line.split("\r")[-1] for line in text.split("\n"))
+
+
+class SmartTerminal(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.history = []
+        self.snippets = list(DEFAULT_SNIPPETS)
+        self.accent = ""
+        self.rgb_on = False
+        self.rgb_hue = 0.0
+        self.rgb_running = False
+        self.alive = True
+        self.root_ok = False
+        self.shizuku_ok = False
+        self.shizuku_perm = False
+        self.default_mode = "Root"
+        self.terms = []
+        self.terms = [self.new_term()]
+        self.active = 0
+
+    def new_term(self, mode=None):
+        return {
+            "mode": mode if mode in MODES else self.default_mode,
+            "command": "",
+            "output": "",
+            "cwd": "",
+            "job": None,
+            "hist_pos": len(self.history)
+        }
+
+    def cur(self):
+        if self.active >= len(self.terms):
+            self.active = len(self.terms) - 1
+        return self.terms[self.active]
+
+    def on_plugin_load(self):
+        self.alive = True
+        self.add_module(
+            title="Smart Terminal",
+            description="Терминалы через Root, Shizuku или обычные права",
+            icon="terminal",
+            screen="main",
+            section="PLUGINS"
+        )
+        self.detect()
+        saved_mode = str(self.get_setting("mode", ""))
+        if saved_mode in MODES:
+            self.default_mode = saved_mode
+        else:
+            self.default_mode = "Root" if self.root_ok else "Shizuku"
+        self.accent = str(self.get_setting("accent", "") or "")
+        self.rgb_on = bool(self.get_setting("rgb", False))
+        if self.rgb_on:
+            self.start_rgb()
+        saved_snippets = self.get_setting("snippets", None)
+        if isinstance(saved_snippets, list):
+            self.snippets = [str(item) for item in saved_snippets][:MAX_SNIPPETS]
+        else:
+            self.snippets = list(DEFAULT_SNIPPETS)
+        saved_history = self.get_setting("history", [])
+        try:
+            self.history = [str(item) for item in saved_history][-MAX_HISTORY:]
+        except Exception:
+            self.history = []
+        self.terms = []
+        self.terms = [self.new_term()]
+        self.active = 0
+
+    def detect(self):
+        device = self.api.getDevice()
+        try:
+            self.root_ok = bool(device.rootAvailable())
+        except Exception:
+            self.root_ok = False
+        try:
+            self.shizuku_ok = bool(device.shizukuAvailable())
+        except Exception:
+            self.shizuku_ok = False
+        try:
+            self.shizuku_perm = bool(device.shizukuHasPermission())
+        except Exception:
+            self.shizuku_perm = False
+
+    def resolve_backend(self, term):
+        if term["mode"] == "Root":
+            if self.root_ok:
+                return "root", None
+            return None, "Root недоступен"
+        if term["mode"] == "Обычный":
+            return "shell", None
+        if not self.shizuku_ok:
+            return None, "ошибка доступа: Shizuku не запущен"
+        if not self.shizuku_perm:
+            return None, "ошибка доступа: нет разрешения Shizuku"
+        return "shizuku", None
+
+    def tmp_prefix(self, backend):
+        if backend == "shell":
+            try:
+                cache = str(self.api.getContext().getCacheDir().getAbsolutePath())
+                if cache:
+                    return cache + "/.dolphy_term_"
+            except Exception:
+                pass
+        return TMP
+
+    def status_text(self, term):
+        root = "да" if self.root_ok else "нет"
+        if not self.shizuku_ok:
+            shizuku = "не запущен"
+        elif self.shizuku_perm:
+            shizuku = "да"
+        else:
+            shizuku = "нет разрешения"
+        backend, error = self.resolve_backend(term)
+        state = "готов" if backend else str(error)
+        return "Root: " + root + "  |  Shizuku: " + shizuku + "  |  " + term["mode"] + ": " + state
+
+    def prompt(self, term):
+        return (term["cwd"] if term["cwd"] else "~") + " $ "
+
+    def append_output(self, term, text):
+        term["output"] = (term["output"] + text)[-MAX_OUTPUT:]
+
+    def exec_raw(self, backend, command):
+        if backend == "root":
+            return self.root(command)
+        if backend == "shell":
+            return self.shell(command)
+        return self.shizuku(command)
+
+    def extract(self, raw):
+        data = raw
+        if not isinstance(data, dict):
+            text = str(raw)
+            try:
+                data = json.loads(text)
+            except Exception:
+                return text, None
+        if isinstance(data, dict):
+            out = str(data.get("out") or "")
+            err = str(data.get("err") or "")
+            code = data.get("code")
+            combined = out
+            if err:
+                separator = "\n" if combined and not combined.endswith("\n") else ""
+                combined = combined + separator + err
+            return combined, code
+        return str(data), None
+
+    def select_term(self, index):
+        def handler():
+            self.active = index
+            self.refresh()
+        return handler
+
+    def add_term(self):
+        if len(self.terms) >= MAX_TERMS:
+            self.toast("Максимум терминалов: " + str(MAX_TERMS))
+            return
+        term = self.new_term(self.cur()["mode"])
+        self.terms.append(term)
+        self.active = len(self.terms) - 1
+        self.refresh()
+
+    def close_at(self, index):
+        def handler():
+            if len(self.terms) <= 1:
+                self.toast("Нельзя закрыть последний терминал")
+                return
+            if index >= len(self.terms):
+                return
+            term = self.terms[index]
+            if term["job"]:
+                self.send_signal(term, 9)
+            del self.terms[index]
+            if index < self.active:
+                self.active -= 1
+            elif index == self.active:
+                self.active = min(index, len(self.terms) - 1)
+            self.refresh()
+        return handler
+
+    def set_mode(self, mode):
+        def handler():
+            term = self.cur()
+            term["mode"] = mode
+            self.default_mode = mode
+            self.set_setting("mode", mode)
+            self.refresh()
+        return handler
+
+    def recheck(self):
+        self.detect()
+        self.refresh()
+
+    def request_shizuku(self):
+        try:
+            self.api.getDevice().shizukuRequestPermission()
+        except Exception as error:
+            self.toast("Ошибка: " + str(error))
+        self.detect()
+        self.refresh()
+
+    def on_input(self, value):
+        term = self.cur()
+        value = str(value)
+        if "\n" in value:
+            term["command"] = value.split("\n", 1)[0]
+            self.run_command(term)
+        else:
+            term["command"] = value
+
+    def run_active(self):
+        self.run_command(self.cur())
+
+    def remember(self, term, command):
+        if command in self.history:
+            self.history.remove(command)
+        self.history.append(command)
+        self.history = self.history[-MAX_HISTORY:]
+        term["hist_pos"] = len(self.history)
+        self.set_setting("history", self.history)
+
+    def run_command(self, term):
+        command = term["command"].strip()
+        if term["job"]:
+            self.toast("В этом терминале процесс ещё выполняется")
+            return
+        if not command:
+            self.append_output(term, self.prompt(term) + "\n")
+            term["command"] = ""
+            self.refresh()
+            return
+        self.detect()
+        backend, error = self.resolve_backend(term)
+        if backend is None:
+            self.append_output(term, "[" + str(error) + "]\n")
+            self.refresh()
+            return
+        self.remember(term, command)
+        self.append_output(term, self.prompt(term) + command + "\n")
+        base = self.tmp_prefix(backend) + uuid.uuid4().hex[:10]
+        job = {
+            "backend": backend,
+            "command": command,
+            "base": base,
+            "offset": 0,
+            "fails": 0,
+            "paused": False,
+            "seen": ""
+        }
+        term["job"] = job
+        term["command"] = ""
+        self.refresh()
+        thread = threading.Thread(target=self.job_main, args=(term, job))
+        thread.daemon = True
+        thread.start()
+
+    def encode(self, text):
+        return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+    def start_command(self, term, job):
+        b = job["base"]
+        ctl = (
+            "B=" + b + "\n"
+            'case "$1" in\n'
+            "start)\n"
+            "  rm -f $B.out $B.pid $B.ret $B.cwd\n"
+            "  if [ -x /system/bin/nohup ]; then\n"
+            "    nohup sh $B.run > $B.out 2>&1 < /dev/null &\n"
+            "  else\n"
+            "    sh $B.run > $B.out 2>&1 < /dev/null &\n"
+            "  fi\n"
+            "  echo $! > $B.pid\n"
+            "  ;;\n"
+            "poll)\n"
+            "  exec 2>/dev/null\n"
+            "  p=$(cat $B.pid)\n"
+            "  z=$(sed 's|.*) ||' /proc/$p/stat | cut -c1)\n"
+            "  if [ -f $B.ret ]; then\n"
+            '    echo "DONE:$(cat $B.ret):$(cat $B.cwd)"\n'
+            '  elif [ "$z" != Z ] && kill -0 $p 2>/dev/null; then\n'
+            "    echo RUN\n"
+            "  else\n"
+            "    echo DEAD\n"
+            "  fi\n"
+            "  tail -n +$2 $B.out\n"
+            "  ;;\n"
+            "kill)\n"
+            "  exec 2>/dev/null\n"
+            "  SIG=$2\n"
+            "  p=$(cat $B.pid)\n"
+            '  [ -n "$p" ] || exit 1\n'
+            "  PS=$(ps -A -o pid,ppid 2>/dev/null)\n"
+            '  [ -n "$PS" ] || PS=$(ps -A -o PID,PPID 2>/dev/null)\n'
+            '  if [ -z "$PS" ]; then\n'
+            "    PS=$(for d in /proc/[0-9]*; do\n"
+            "      set -- $(sed 's|.*) ||' $d/stat 2>/dev/null)\n"
+            '      echo "${d#/proc/} $2"\n'
+            "    done)\n"
+            "  fi\n"
+            "  k() {\n"
+            '    for c in $(echo "$PS" | while read a b; do\n'
+            '      [ "$b" = "$1" ] && echo $a\n'
+            "    done); do\n"
+            "      k $c $2\n"
+            "    done\n"
+            "    kill -$2 $1\n"
+            "  }\n"
+            "  k $p $SIG\n"
+            "  ;;\n"
+            "clean)\n"
+            "  rm -f $B.out $B.pid $B.ret $B.cwd $B.run $B.cmd $B.ctl\n"
+            "  ;;\n"
+            "esac\n"
+        )
+        run = ""
+        if term["cwd"]:
+            run += "cd " + quote(term["cwd"]) + " 2>/dev/null\n"
+        run += "trap 'c=$?; pwd > " + b + ".cwd; echo $c > " + b + ".ret' EXIT\n"
+        run += ". " + b + ".cmd\n"
+        user = job["command"] + "\n"
+        return (
+            "echo " + self.encode(ctl) + " | base64 -d > " + b + ".ctl; "
+            + "echo " + self.encode(run) + " | base64 -d > " + b + ".run; "
+            + "echo " + self.encode(user) + " | base64 -d > " + b + ".cmd; "
+            + "sh " + b + ".ctl start"
+        )
+
+    def poll_command(self, job):
+        return "sh " + job["base"] + ".ctl poll " + str(job["offset"] + 1)
+
+    def signal_command(self, job, sig):
+        return "sh " + job["base"] + ".ctl kill " + str(sig)
+
+    def clean_command(self, job):
+        return "sh " + job["base"] + ".ctl clean"
+
+    def note_output(self, job, text):
+        job["seen"] = (job["seen"] + text)[-20000:]
+
+    def job_main(self, term, job):
+        try:
+            raw = self.exec_raw(job["backend"], self.start_command(term, job))
+        except Exception as error:
+            self.end_job(term, job, "[ошибка: " + str(error) + "]\n")
+            return
+        started, _ = self.extract(raw)
+        if started.strip():
+            self.note_output(job, clean(started))
+            self.append_output(term, clean(started).rstrip("\n") + "\n")
+            self.refresh()
+        while self.alive and term["job"] is job:
+            time.sleep(POLL_DELAY)
+            try:
+                raw = self.exec_raw(job["backend"], self.poll_command(job))
+            except Exception as error:
+                self.end_job(term, job, "[ошибка: " + str(error) + "]\n")
+                return
+            text, code = self.extract(raw)
+            head, _, body = text.partition("\n")
+            status = head.strip()
+            if status == "RUN":
+                cut = body.rfind("\n")
+                chunk = body[:cut + 1] if cut >= 0 else ""
+                if chunk:
+                    job["offset"] += chunk.count("\n")
+                    self.note_output(job, clean(chunk))
+                    self.append_output(term, clean(chunk))
+                    self.refresh()
+            elif status.startswith("DONE") or status == "DEAD":
+                if body and not body.endswith("\n"):
+                    body += "\n"
+                self.note_output(job, clean(body))
+                self.append_output(term, clean(body))
+                self.finish_job(term, job, status)
+                return
+            else:
+                job["fails"] += 1
+                if job["fails"] >= 5:
+                    self.end_job(term, job, "[потеряна связь с процессом]\n")
+                    return
+
+    def finish_job(self, term, job, status):
+        message = ""
+        failed = True
+        code = ""
+        if status.startswith("DONE"):
+            parts = status.split(":", 2)
+            code = parts[1].strip() if len(parts) > 1 else "0"
+            path = parts[2].strip() if len(parts) > 2 else ""
+            if path:
+                term["cwd"] = path
+            failed = code not in ("", "0")
+        if job["backend"] == "shizuku" and failed and ACCESS_DENIED.search(job["seen"]):
+            message += "[ошибка доступа]\n"
+        if status.startswith("DONE"):
+            if failed:
+                message += "[код выхода: " + code + "]\n"
+        else:
+            message += "[процесс прерван]\n"
+        self.end_job(term, job, message)
+
+    def end_job(self, term, job, message=""):
+        if message:
+            self.append_output(term, message)
+        if term["job"] is job:
+            term["job"] = None
+        try:
+            self.exec_raw(job["backend"], self.clean_command(job))
+        except Exception:
+            pass
+        self.refresh()
+
+    def send_signal(self, term, sig):
+        job = term["job"]
+        if not job:
+            return
+
+        def work():
+            try:
+                self.exec_raw(job["backend"], self.signal_command(job, sig))
+            except Exception as error:
+                self.append_output(term, "[ошибка: " + str(error) + "]\n")
+                self.refresh()
+
+        thread = threading.Thread(target=work)
+        thread.daemon = True
+        thread.start()
+
+    def key_ctrl_c(self):
+        term = self.cur()
+        if term["job"]:
+            self.append_output(term, "^C\n")
+            self.send_signal(term, 15)
+        else:
+            self.append_output(term, self.prompt(term) + term["command"] + "^C\n")
+            term["command"] = ""
+        self.refresh()
+
+    def key_ctrl_z(self):
+        term = self.cur()
+        if not term["job"]:
+            self.toast("Нет запущенного процесса")
+            return
+        term["job"]["paused"] = True
+        self.append_output(term, "^Z [остановлено, fg — продолжить]\n")
+        self.send_signal(term, 19)
+        self.refresh()
+
+    def key_fg(self):
+        term = self.cur()
+        if not term["job"]:
+            return
+        term["job"]["paused"] = False
+        self.append_output(term, "[продолжение]\n")
+        self.send_signal(term, 18)
+        self.refresh()
+
+    def key_kill(self):
+        term = self.cur()
+        if not term["job"]:
+            self.toast("Нет запущенного процесса")
+            return
+        self.append_output(term, "[kill -9]\n")
+        self.send_signal(term, 9)
+        self.refresh()
+
+    def key_clear_screen(self):
+        self.cur()["output"] = ""
+        self.refresh()
+
+    def key_clear_line(self):
+        self.cur()["command"] = ""
+        self.refresh()
+
+    def key_up(self):
+        term = self.cur()
+        pos = min(term["hist_pos"], len(self.history))
+        if pos > 0:
+            pos -= 1
+            term["command"] = self.history[pos]
+        term["hist_pos"] = pos
+        self.refresh()
+
+    def key_down(self):
+        term = self.cur()
+        pos = min(term["hist_pos"], len(self.history))
+        if pos < len(self.history) - 1:
+            pos += 1
+            term["command"] = self.history[pos]
+        else:
+            pos = len(self.history)
+            term["command"] = ""
+        term["hist_pos"] = pos
+        self.refresh()
+
+    def accent_color(self, fallback="muted"):
+        if self.rgb_on:
+            red, green, blue = colorsys.hsv_to_rgb(self.rgb_hue % 1.0, 0.6, 1.0)
+            return "#%02X%02X%02X" % (int(red * 255), int(green * 255), int(blue * 255))
+        if self.accent:
+            return self.accent
+        return fallback
+
+    def start_rgb(self):
+        if self.rgb_running:
+            return
+        self.rgb_running = True
+        thread = threading.Thread(target=self.rgb_loop)
+        thread.daemon = True
+        thread.start()
+
+    def rgb_loop(self):
+        while self.alive and self.rgb_on:
+            time.sleep(1.0)
+            self.rgb_hue = (self.rgb_hue + 0.05) % 1.0
+            try:
+                self.refresh()
+            except Exception:
+                pass
+        self.rgb_running = False
+
+    def set_accent(self, color):
+        def handler():
+            self.accent = color
+            self.rgb_on = False
+            self.set_setting("accent", color)
+            self.set_setting("rgb", False)
+            self.refresh()
+        return handler
+
+    def set_rgb(self, value):
+        self.rgb_on = bool(value)
+        self.set_setting("rgb", self.rgb_on)
+        if self.rgb_on:
+            self.start_rgb()
+        self.refresh()
+
+    def open_theme(self):
+        self.navigate("theme")
+
+    def screen_theme(self, ui, api, state):
+        chips = [
+            ui.chip(name, (not self.rgb_on) and self.accent == color, self.set_accent(color))
+            for name, color in PALETTE
+        ]
+        items = [
+            ui.text("Цвет текста и иконок плагина", "titleMedium", self.accent_color("primary")),
+            ui.text("Кнопки, карточки, фон и окно вывода задаёт само приложение, их цвет плагин менять не может.", "bodySmall", "muted"),
+            ui.lazy_row(chips[:4], spacing=8),
+            ui.lazy_row(chips[4:], spacing=8),
+            ui.switch(self.rgb_on, self.set_rgb, "RGB режим", "Цвет плавно переливается, страница обновляется раз в секунду"),
+            ui.spacer(height=96)
+        ]
+        return ui.scaffold(
+            title="Оформление",
+            content=ui.lazy_column(items, padding=12, spacing=10)
+        )
+
+    def copy_output(self):
+        text = self.cur()["output"]
+        if not text.strip():
+            self.toast("Вывод пуст")
+            return
+        try:
+            ok = self.api.getAndroid().clipboardSet(text)
+        except Exception:
+            ok = False
+        self.toast("Вывод скопирован" if ok else "Не удалось скопировать")
+
+    def paste_clipboard(self):
+        try:
+            text = self.api.getAndroid().clipboardGet()
+        except Exception:
+            text = ""
+        text = str(text or "").replace("\r", "")
+        lines = [line for line in text.split("\n") if line.strip()]
+        if not lines:
+            self.toast("Буфер обмена пуст")
+            return
+        term = self.cur()
+        term["command"] = term["command"] + lines[0]
+        if len(lines) > 1:
+            self.toast("Вставлена только первая строка")
+        self.refresh()
+
+    def share_output(self):
+        text = self.cur()["output"]
+        if not text.strip():
+            self.toast("Вывод пуст")
+            return
+        try:
+            self.api.getAndroid().shareText(text, "Вывод терминала")
+        except Exception as error:
+            self.toast("Ошибка: " + str(error))
+
+    def save_output(self):
+        text = self.cur()["output"]
+        if not text.strip():
+            self.toast("Вывод пуст")
+            return
+        path = "/sdcard/Download/terminal_" + time.strftime("%Y%m%d_%H%M%S") + ".txt"
+        try:
+            self.api.getAndroid().filesWrite(path, text, False)
+            self.toast("Сохранено: " + path)
+        except Exception as error:
+            self.toast("Ошибка: " + str(error))
+
+    def clear_history(self):
+        self.history = []
+        self.set_setting("history", self.history)
+        for term in self.terms:
+            term["hist_pos"] = 0
+        self.toast("История очищена")
+
+    def open_snippets(self):
+        self.navigate("snippets")
+
+    def use_snippet(self, command):
+        def handler():
+            self.cur()["command"] = command
+            self.toast("Команда вставлена, вернитесь назад")
+        return handler
+
+    def delete_snippet(self, command):
+        def handler():
+            if command in self.snippets:
+                self.snippets.remove(command)
+                self.set_setting("snippets", self.snippets)
+            self.refresh()
+        return handler
+
+    def save_snippet(self):
+        command = self.cur()["command"].strip()
+        if not command:
+            self.toast("Сначала введите команду в терминале")
+            return
+        if command in self.snippets:
+            self.toast("Такая команда уже сохранена")
+            return
+        if len(self.snippets) >= MAX_SNIPPETS:
+            self.toast("Максимум быстрых команд: " + str(MAX_SNIPPETS))
+            return
+        self.snippets.append(command)
+        self.set_setting("snippets", self.snippets)
+        self.refresh()
+
+    def screen_snippets(self, ui, api, state):
+        current = self.cur()["command"].strip()
+        items = [
+            ui.text("Нажмите на команду, чтобы вставить её в текущий терминал", "bodySmall", self.accent_color()),
+            ui.text("Сейчас в поле: " + (current if current else "пусто"), "bodySmall", "muted", 2),
+            ui.button("Сохранить команду из поля", self.save_snippet, style="tonal", fill_max_width=True)
+        ]
+        for command in self.snippets:
+            items.append(
+                ui.card([
+                    ui.row([
+                        ui.text(command, "bodyMedium", None, 2),
+                        ui.icon_button("delete", self.delete_snippet(command))
+                    ], spacing=8)
+                ], padding=8, on_click=self.use_snippet(command))
+            )
+        if not self.snippets:
+            items.append(ui.text("Список пуст", "bodyMedium", "muted"))
+        items.append(ui.spacer(height=96))
+        return ui.scaffold(
+            title="Быстрые команды",
+            content=ui.lazy_column(items, padding=12, spacing=8)
+        )
+
+    def screen_main(self, ui, api, state):
+        term = self.cur()
+        job = term["job"]
+
+        tabs = []
+        for index, item in enumerate(self.terms):
+            label = "Терминал " + str(index + 1) + (" ●" if item["job"] else "")
+            tabs.append(
+                ui.card([
+                    ui.row([
+                        ui.chip(label, index == self.active, self.select_term(index)),
+                        ui.icon_button("close", self.close_at(index))
+                    ], spacing=0, fill_max_width=False)
+                ], padding=0)
+            )
+        tabs.append(ui.chip("+", False, self.add_term))
+
+        mode_row = [
+            ui.button(mode, self.set_mode(mode), style="filled" if term["mode"] == mode else "tonal")
+            for mode in MODES
+        ]
+        mode_row.append(ui.icon_button("refresh", self.recheck))
+        top_items = [
+            ui.row(mode_row, spacing=8),
+            ui.text(self.status_text(term), "bodySmall", self.accent_color())
+        ]
+        if self.shizuku_ok and not self.shizuku_perm:
+            top_items.append(
+                ui.button("Запросить разрешение Shizuku", self.request_shizuku, style="tonal")
+            )
+
+        keys = [
+            ui.button("Ctrl+C", self.key_ctrl_c, style="tonal"),
+            ui.button("Ctrl+Z", self.key_ctrl_z, style="tonal")
+        ]
+        if job and job["paused"]:
+            keys.append(ui.button("fg", self.key_fg, style="tonal"))
+        keys.extend([
+            ui.button("Kill -9", self.key_kill, style="tonal"),
+            ui.button("Ctrl+L", self.key_clear_screen, style="tonal"),
+            ui.button("Ctrl+U", self.key_clear_line, style="tonal")
+        ])
+
+        if job:
+            screen_text = term["output"]
+        else:
+            screen_text = term["output"] + self.prompt(term)
+
+        terminal = [
+            ui.log_panel(screen_text if screen_text else self.prompt(term), max_height=320)
+        ]
+        if job:
+            terminal.append(ui.wavy_progress())
+            terminal.append(ui.text("Выполняется. Ctrl+C останавливает процесс.", "bodySmall", self.accent_color()))
+        else:
+            terminal.append(
+                ui.text_field(term["command"], self.on_input, label=self.prompt(term), single_line=False)
+            )
+            terminal.append(
+                ui.lazy_row([
+                    ui.button("↑", self.key_up, style="tonal"),
+                    ui.button("↓", self.key_down, style="tonal"),
+                    ui.button("Копировать", self.copy_output, style="tonal"),
+                    ui.button("Вставить", self.paste_clipboard, style="tonal"),
+                    ui.button("Поделиться", self.share_output, style="tonal"),
+                    ui.button("Быстрые", self.open_snippets, style="tonal"),
+                    ui.button("В файл", self.save_output, style="tonal"),
+                    ui.button("Сброс истории", self.clear_history, style="tonal")
+                ], spacing=8)
+            )
+
+        children = [
+            ui.lazy_row(tabs, spacing=8),
+            ui.card(top_items, padding=12),
+            ui.lazy_row(keys, spacing=8),
+            ui.card(terminal, padding=8),
+            ui.spacer(height=88)
+        ]
+        return ui.scaffold(
+            title="Smart Terminal",
+            actions=[ui.icon_button("palette", self.open_theme)],
+            content=ui.lazy_column(children, padding=12, spacing=10)
+        )
+
+    def on_plugin_unload(self):
+        self.alive = False
+        self.rgb_on = False
+        for term in self.terms:
+            job = term["job"]
+            if not job:
+                continue
+            try:
+                self.exec_raw(job["backend"], self.signal_command(job, 9))
+                self.exec_raw(job["backend"], self.clean_command(job))
+            except Exception:
+                pass
+            term["job"] = None

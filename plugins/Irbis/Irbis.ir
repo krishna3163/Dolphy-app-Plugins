@@ -1,0 +1,70 @@
+Filetype: IR signals file
+Version: 1
+#
+# Irbis Board / интерактивная доска Irbis / By: @ASTROCODEE
+#
+name: Power
+type: parsed
+protocol: NEC
+address: 80 00 00 00
+command: 18 00 00 00
+#
+name: Up
+type: parsed
+protocol: NEC
+address: 80 00 00 00
+command: 62 00 00 00
+#
+name: HDMI
+type: parsed
+protocol: NEC
+address: 80 00 00 00
+command: B0 00 00 00
+#
+name: Left
+type: parsed
+protocol: NEC
+address: 80 00 00 00
+command: AA 00 00 00
+#
+name: Right
+type: parsed
+protocol: NEC
+address: 80 00 00 00
+command: A8 00 00 00
+#
+name: Menu
+type: parsed
+protocol: NEC
+address: 80 00 00 00
+command: 02 00 00 00
+#
+name: Down
+type: parsed
+protocol: NEC
+address: 80 00 00 00
+command: 68 00 00 00
+#
+name: Freeze
+type: parsed
+protocol: NEC
+address: 80 00 00 00
+command: 48 00 00 00
+#
+name: Vol+
+type: parsed
+protocol: NEC
+address: 80 00 00 00
+command: 28 00 00 00
+#
+name: Blank screen
+type: parsed
+protocol: NEC
+address: 80 00 00 00
+command: 20 00 00 00
+#
+name: Vol-
+type: parsed
+protocol: NEC
+address: 80 00 00 00
+command: 08 00 00 00

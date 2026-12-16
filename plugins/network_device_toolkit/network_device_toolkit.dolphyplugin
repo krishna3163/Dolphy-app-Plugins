@@ -1,0 +1,295 @@
+__id__ = "network_device_toolkit"
+__name__ = "Network & Device Toolkit"
+__version__ = "1.0.0"
+__author__ = "You"
+__icon__ = "rounded:network_check"
+__description__ = "Info perangkat & baterai, WiFi, alat diagnostik jaringan (ping, cek TCP, port scan ke host sendiri), dan utilitas cepat (hash, UUID, clipboard)."
+__permissions__ = ["network", "wifi", "files"]
+
+import json
+
+
+class NetworkDeviceToolkit(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.tab = 0
+
+        self.info_loaded = False
+        self.device_info = ""
+        self.battery_info = ""
+        self.connectivity_info = ""
+        self.net_interfaces = ""
+
+        self.wifi_status = ""
+        self.wifi_scan_results = ""
+        self.wifi_connection_info = ""
+
+        self.net_host = ""
+        self.net_port = ""
+        self.net_result = ""
+
+        self.hash_input = ""
+        self.hash_result = ""
+        self.clipboard_value = ""
+
+    def on_plugin_load(self):
+        self.add_module(
+            title="Network & Device Toolkit",
+            description="Info perangkat, WiFi, diagnostik jaringan, dan utilitas",
+            icon="network_check",
+            screen="main",
+            section="OTHER"
+        )
+
+    def safe_str(self, fn):
+        try:
+            return str(fn())
+        except Exception:
+            return "Tidak tersedia (cek izin/aplikasi)"
+
+    def pretty(self, raw):
+        try:
+            return json.dumps(json.loads(raw), indent=2, ensure_ascii=False)
+        except Exception:
+            return raw
+
+    def screen_main(self, ui, api, state):
+        items = [ui.tabs(["Info", "WiFi", "Network", "Utilities"], selected=self.tab, on_select=self.set_tab)]
+        items.extend(self.render_tab(ui))
+        return ui.scaffold(
+            title="Network & Device Toolkit",
+            content=ui.lazy_column(items, padding=16, spacing=12, fill_max_size=True)
+        )
+
+    def set_tab(self, index):
+        self.tab = index
+        self.refresh()
+
+    def render_tab(self, ui):
+        if self.tab == 0:
+            return self.render_info(ui)
+        if self.tab == 1:
+            return self.render_wifi(ui)
+        if self.tab == 2:
+            return self.render_network(ui)
+        return self.render_utils(ui)
+
+    def load_info(self):
+        android = self.api.getAndroid()
+        self.device_info = self.pretty(self.safe_str(android.deviceInfoExtendedJson))
+        self.battery_info = self.pretty(self.safe_str(android.batteryJson))
+        self.connectivity_info = self.pretty(self.safe_str(android.connectivityDetailJson))
+        self.net_interfaces = self.pretty(self.safe_str(android.netInterfacesJson))
+        self.info_loaded = True
+
+    def render_info(self, ui):
+        if not self.info_loaded:
+            self.load_info()
+        return [
+            ui.button("Muat ulang", self.on_reload_info),
+            ui.card([ui.text("Perangkat", "titleSmall"), ui.log_panel(self.device_info, max_height=220)]),
+            ui.card([ui.text("Baterai", "titleSmall"), ui.log_panel(self.battery_info, max_height=140)]),
+            ui.card([ui.text("Konektivitas", "titleSmall"), ui.log_panel(self.connectivity_info, max_height=180)]),
+            ui.card([ui.text("Antarmuka jaringan", "titleSmall"), ui.log_panel(self.net_interfaces, max_height=180)])
+        ]
+
+    def on_reload_info(self):
+        self.load_info()
+        self.refresh()
+
+    def render_wifi(self, ui):
+        return [
+            ui.row([
+                ui.button("Scan WiFi", self.start_wifi_scan),
+                ui.button("Muat info koneksi", self.load_wifi_connection)
+            ], spacing=8),
+            ui.card([ui.text("Status", "titleSmall"), ui.log_panel(self.wifi_status, max_height=140)]),
+            ui.card([ui.text("Hasil scan", "titleSmall"), ui.log_panel(self.wifi_scan_results, max_height=260)]),
+            ui.card([ui.text("Koneksi saat ini", "titleSmall"), ui.log_panel(self.wifi_connection_info, max_height=180)])
+        ]
+
+    def start_wifi_scan(self):
+        device = self.api.getDevice()
+        try:
+            ok = bool(device.wifiStartScan())
+        except Exception:
+            ok = False
+        if ok:
+            self.toast("Scan WiFi dimulai")
+        else:
+            self.toast("Scan WiFi gagal, pastikan WiFi & lokasi aktif")
+        try:
+            self.wifi_scan_results = self.pretty(str(device.wifiScanResultsJson()))
+        except Exception:
+            self.wifi_scan_results = "Belum ada hasil, tekan lagi setelah beberapa detik"
+        self.refresh()
+
+    def load_wifi_connection(self):
+        android = self.api.getAndroid()
+        device = self.api.getDevice()
+        try:
+            status = {
+                "wifiIsEnabled": android.wifiIsEnabled(),
+                "macAddress": android.wifiMacAddress()
+            }
+            self.wifi_status = json.dumps(status, indent=2)
+        except Exception:
+            self.wifi_status = "Tidak tersedia (cek izin/aplikasi)"
+        self.wifi_connection_info = self.pretty(self.safe_str(device.wifiConnectionInfoJson))
+        self.refresh()
+
+    def render_network(self, ui):
+        return [
+            ui.text_field(self.net_host, self.set_net_host, label="Host / IP (mis. 192.168.1.1)"),
+            ui.text_field(self.net_port, self.set_net_port, label="Port (untuk cek TCP)"),
+            ui.row([
+                ui.button("Ping", self.do_ping),
+                ui.button("Cek TCP", self.do_tcp_check)
+            ], spacing=8),
+            ui.button("Port scan umum (host sendiri)", self.do_port_scan),
+            ui.card([ui.text("Hasil", "titleSmall"), ui.log_panel(self.net_result, max_height=260)])
+        ]
+
+    def set_net_host(self, value):
+        self.net_host = value
+
+    def set_net_port(self, value):
+        self.net_port = value
+
+    def do_ping(self):
+        if not self.net_host:
+            self.toast("Isi host/IP dulu")
+            return
+        try:
+            self.api.getDevice().pingHost(self.net_host, 3000, self.on_net_result)
+            self.net_result = "Ping ke " + self.net_host + " ..."
+        except Exception:
+            self.toast("Ping gagal dijalankan")
+        self.refresh()
+
+    def on_net_result(self, payload):
+        self.net_result = self.pretty(str(payload))
+        self.refresh()
+
+    def do_tcp_check(self):
+        if not self.net_host or not self.net_port:
+            self.toast("Isi host dan port dulu")
+            return
+        try:
+            port = int(self.net_port)
+        except Exception:
+            self.toast("Port harus berupa angka")
+            return
+        try:
+            self.api.getDevice().tcpReachable(self.net_host, port, 3000, self.on_tcp_result)
+            self.net_result = "Mengecek " + self.net_host + ":" + str(port) + " ..."
+        except Exception:
+            self.toast("Pengecekan TCP gagal dijalankan")
+        self.refresh()
+
+    def on_tcp_result(self, reachable):
+        self.net_result = "Reachable: " + str(bool(reachable))
+        self.refresh()
+
+    def do_port_scan(self):
+        if not self.net_host:
+            self.toast("Isi host/IP dulu")
+            return
+        common_ports = [21, 22, 23, 25, 53, 80, 110, 139, 143, 443, 445, 3306, 3389, 5900, 8080]
+        try:
+            self.api.getDevice().portScan(self.net_host, common_ports, 1500, self.on_net_result)
+            self.net_result = "Scan port umum ke " + self.net_host + " ..."
+        except Exception:
+            self.toast("Port scan gagal dijalankan")
+        self.refresh()
+
+    def render_utils(self, ui):
+        return [
+            ui.row([
+                ui.button("Buat & salin UUID", self.gen_uuid),
+                ui.button("Buat & salin Hex", self.gen_hex)
+            ], spacing=8),
+            ui.divider(),
+            ui.text_field(self.hash_input, self.set_hash_input, label="Teks untuk di-hash"),
+            ui.row([
+                ui.button("SHA-256", self.hash_sha256),
+                ui.button("MD5", self.hash_md5)
+            ], spacing=8),
+            ui.card([ui.text("Hasil hash", "titleSmall"), ui.text(self.hash_result or "-", "bodySmall")]),
+            ui.divider(),
+            ui.text_field(self.clipboard_value, self.set_clipboard_value, label="Isi clipboard"),
+            ui.row([
+                ui.button("Set clipboard", self.do_set_clipboard),
+                ui.button("Baca clipboard", self.do_read_clipboard)
+            ], spacing=8),
+            ui.row([
+                ui.button("Getar 200ms", self.do_vibrate),
+                ui.button("Tes notifikasi", self.do_notify)
+            ], spacing=8)
+        ]
+
+    def gen_uuid(self):
+        try:
+            value = str(self.api.getAndroid().cryptoUuid())
+            self.api.getAndroid().clipboardSet(value)
+            self.toast("UUID disalin: " + value)
+        except Exception:
+            self.toast("Gagal membuat UUID")
+
+    def gen_hex(self):
+        try:
+            value = str(self.api.getAndroid().cryptoRandomHex(16))
+            self.api.getAndroid().clipboardSet(value)
+            self.toast("Hex disalin: " + value)
+        except Exception:
+            self.toast("Gagal membuat hex")
+
+    def set_hash_input(self, value):
+        self.hash_input = value
+
+    def hash_sha256(self):
+        self.hash_text("SHA-256")
+
+    def hash_md5(self):
+        self.hash_text("MD5")
+
+    def hash_text(self, algo):
+        if not self.hash_input:
+            self.toast("Isi teks dulu")
+            return
+        try:
+            self.hash_result = str(self.api.getAndroid().cryptoHash(algo, self.hash_input))
+        except Exception:
+            self.hash_result = "Gagal menghitung hash"
+        self.refresh()
+
+    def set_clipboard_value(self, value):
+        self.clipboard_value = value
+
+    def do_set_clipboard(self):
+        try:
+            ok = bool(self.api.getAndroid().clipboardSet(self.clipboard_value))
+        except Exception:
+            ok = False
+        self.toast("Disalin ke clipboard" if ok else "Gagal menyalin")
+
+    def do_read_clipboard(self):
+        try:
+            self.clipboard_value = str(self.api.getAndroid().clipboardGet())
+        except Exception:
+            self.toast("Gagal membaca clipboard")
+        self.refresh()
+
+    def do_vibrate(self):
+        try:
+            self.api.getAndroid().vibrate(200)
+        except Exception:
+            self.toast("Getar tidak tersedia di perangkat ini")
+
+    def do_notify(self):
+        try:
+            ok = bool(self.api.getAndroid().notifyShow(1001, "Network & Device Toolkit", "Notifikasi uji coba berhasil"))
+        except Exception:
+            ok = False
+        if not ok:
+            self.toast("Gagal menampilkan notifikasi")

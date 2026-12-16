@@ -1,0 +1,1143 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SURVIVAL PROTOCOL: Выживание Артёма</title>
+<style>
+  :root {
+    --bg-dark: #0f131c;
+    --bg-panel: #171d28;
+    --yellow: #f5c542;
+    --red: #e63946;
+    --green: #2a9d8f;
+    --text: #f1faee;
+    --muted: #8d99ae;
+  }
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    background-color: #06080c;
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    overflow: hidden;
+  }
+
+  .player-wrapper {
+    position: relative;
+    width: 100%;
+    max-width: 430px;
+    height: 94vh;
+    max-height: 840px;
+    background: var(--bg-dark);
+    border-radius: 20px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.9), 0 0 0 2px #232b3a;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  /* Полоски прогресса сверху */
+  .progress-container {
+    display: flex;
+    gap: 3px;
+    padding: 10px 12px 6px;
+    z-index: 30;
+    background: linear-gradient(to bottom, rgba(0,0,0,0.8), transparent);
+  }
+  .progress-segment {
+    flex: 1;
+    height: 4px;
+    background: rgba(255,255,255,0.18);
+    border-radius: 2px;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--yellow);
+    transition: width 0.2s ease;
+  }
+
+  /* Верхний инфо-бар */
+  .top-hud {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 4px 14px;
+    z-index: 30;
+    font-size: 11px;
+    font-weight: 800;
+  }
+  .chapter-tag {
+    background: #e8e2d5;
+    color: #111;
+    padding: 4px 10px;
+    border-radius: 4px;
+    font-family: "Courier New", monospace;
+    font-weight: 900;
+    transform: rotate(-1deg);
+    box-shadow: 0 3px 8px rgba(0,0,0,0.4);
+  }
+  .battery-badge {
+    background: rgba(230, 57, 70, 0.2);
+    border: 1.5px solid var(--red);
+    color: #ff6b6b;
+    padding: 3px 8px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    animation: pulse 1.5s infinite;
+  }
+
+  /* Сцена (кликабельная) */
+  .stage {
+    position: relative;
+    flex: 1;
+    width: 100%;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  /* Подсказка нажать */
+  .tap-hint {
+    position: absolute;
+    bottom: 8px;
+    right: 14px;
+    font-size: 11px;
+    color: rgba(255,255,255,0.45);
+    background: rgba(0,0,0,0.45);
+    padding: 3px 9px;
+    border-radius: 10px;
+    pointer-events: none;
+    z-index: 25;
+  }
+
+  /* Штампы и плашки */
+  .stamp-red {
+    position: absolute;
+    border: 3px solid var(--red);
+    color: var(--red);
+    font-weight: 900;
+    font-size: 16px;
+    padding: 4px 12px;
+    text-transform: uppercase;
+    letter-spacing: 1.2px;
+    border-radius: 6px;
+    transform: rotate(-4deg);
+    background: rgba(15, 19, 28, 0.9);
+    box-shadow: 0 0 15px rgba(230,57,70,0.3);
+    z-index: 20;
+    animation: stampIn 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+  }
+
+  .timer-box {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(20, 25, 35, 0.92);
+    border: 2px solid var(--red);
+    border-radius: 10px;
+    padding: 3px 14px;
+    text-align: center;
+    z-index: 20;
+  }
+  .timer-label {
+    font-size: 9px;
+    color: #ff858d;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+  }
+  .timer-digits {
+    font-family: "Courier New", monospace;
+    font-size: 22px;
+    font-weight: 900;
+    color: var(--red);
+  }
+
+  .pill-badge {
+    position: absolute;
+    padding: 4px 10px;
+    border-radius: 20px;
+    font-size: 10.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    z-index: 15;
+    box-shadow: 0 4px 10px rgba(0,0,0,0.45);
+  }
+  .pill-yellow { background: rgba(245, 197, 66, 0.18); border: 1.5px solid var(--yellow); color: var(--yellow); }
+  .pill-green { background: rgba(42, 157, 143, 0.2); border: 1.5px solid #4ade80; color: #4ade80; }
+  .pill-red { background: rgba(230, 57, 70, 0.25); border: 1.5px solid #ff5a67; color: #ff6b78; }
+
+  /* Крупные слова над субтитрами */
+  .center-pop-word {
+    width: 100%;
+    text-align: center;
+    font-size: 22px;
+    font-weight: 900;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    text-shadow: 0 4px 12px rgba(0,0,0,0.95);
+    z-index: 25;
+    padding: 4px 12px 6px;
+    pointer-events: none;
+  }
+  .hl-yellow { color: var(--yellow); }
+  .hl-red { color: var(--red); }
+
+  /* Блок субтитров */
+  .subtitle-box {
+    margin: 0 12px 8px;
+    background: rgba(12, 15, 22, 0.95);
+    border-left: 4px solid var(--red);
+    border-radius: 6px;
+    padding: 12px 14px;
+    min-height: 108px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    z-index: 30;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.65);
+    cursor: pointer;
+    transition: transform 0.1s;
+  }
+  .subtitle-box:active {
+    transform: scale(0.99);
+  }
+  .subtitle-speaker {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--muted);
+    margin-bottom: 6px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .subtitle-text {
+    font-size: 15px;
+    line-height: 1.42;
+    font-weight: 600;
+    color: #fff;
+    flex: 1;
+  }
+  .sub-step-dots {
+    display: flex;
+    gap: 5px;
+    margin-top: 8px;
+    justify-content: flex-end;
+  }
+  .step-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #2b3548;
+  }
+  .step-dot.active {
+    background: var(--yellow);
+    box-shadow: 0 0 6px var(--yellow);
+  }
+
+  /* Оверлей окончания части с кнопкой "ПРОДОЛЖЕНИЕ" */
+  .cliffhanger-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(8, 10, 15, 0.92);
+    backdrop-filter: blur(5px);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    z-index: 40;
+    text-align: center;
+    animation: fadeIn 0.25s ease;
+  }
+  .cliffhanger-overlay.show {
+    display: flex;
+  }
+  .cliff-small {
+    font-size: 12px;
+    color: var(--muted);
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+  .cliff-title {
+    font-size: 28px;
+    font-weight: 900;
+    color: var(--red);
+    text-transform: uppercase;
+    margin-bottom: 12px;
+    line-height: 1.15;
+  }
+  .cliff-question {
+    font-size: 15px;
+    color: #e2e8f0;
+    margin-bottom: 24px;
+    max-width: 320px;
+    line-height: 1.4;
+  }
+  .btn-continue-big {
+    background: linear-gradient(135deg, #e63946, #d62828);
+    color: #fff;
+    border: 2px solid #ff758f;
+    padding: 15px 24px;
+    border-radius: 12px;
+    font-size: 16px;
+    font-weight: 900;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    cursor: pointer;
+    box-shadow: 0 10px 25px rgba(230, 57, 70, 0.5);
+    animation: pulseBtn 1.4s infinite;
+    width: 100%;
+    max-width: 310px;
+  }
+  .btn-continue-big:active {
+    transform: scale(0.96);
+  }
+
+  /* Нижняя панель кнопок */
+  .controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px 14px;
+    background: #0b0e14;
+    border-top: 1px solid #222938;
+    z-index: 30;
+  }
+  .btn {
+    background: #1c2433;
+    color: #fff;
+    border: 1px solid #323f59;
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+  }
+  .btn:hover { background: #283347; }
+  .btn:active { transform: scale(0.95); }
+  .btn-next-main {
+    flex: 1;
+    background: var(--yellow);
+    color: #111;
+    border-color: #ffd166;
+    font-weight: 900;
+    font-size: 14px;
+    text-transform: uppercase;
+  }
+  .btn-next-main:hover { background: #ffd166; }
+  .btn-active {
+    border-color: var(--yellow);
+    color: var(--yellow);
+  }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+  }
+  @keyframes pulseBtn {
+    0%, 100% { transform: scale(1); box-shadow: 0 10px 25px rgba(230, 57, 70, 0.5); }
+    50% { transform: scale(1.04); box-shadow: 0 12px 32px rgba(230, 57, 70, 0.8); }
+  }
+  @keyframes stampIn {
+    0% { transform: scale(2.2) rotate(-12deg); opacity: 0; }
+    100% { transform: scale(1) rotate(-4deg); opacity: 1; }
+  }
+  @keyframes fadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes floatSlow {
+    0%, 100% { transform: translateY(0px); }
+    50% { transform: translateY(-6px); }
+  }
+  @keyframes shake {
+    0%, 100% { transform: translateX(0); }
+    25% { transform: translateX(-3px); }
+    75% { transform: translateX(3px); }
+  }
+  .floating { animation: floatSlow 2.8s ease-in-out infinite; }
+  .shaking { animation: shake 0.25s infinite; }
+
+  svg { width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+
+<div class="player-wrapper">
+  <!-- Полоски серий сверху -->
+  <div class="progress-container" id="progressContainer"></div>
+
+  <!-- Верхний HUD -->
+  <div class="top-hud">
+    <div class="chapter-tag" id="chapterTag">ЧАСТЬ 1 • ПРОСПАЛ</div>
+    <div class="battery-badge" id="batteryBadge">🪫 1% (Держится вечно)</div>
+  </div>
+
+  <!-- Анимационная сцена -->
+  <div class="stage" id="stage" title="Нажми для продолжения">
+    <div id="stageContent" style="width:100%;height:100%;"></div>
+    <div class="tap-hint">👆 Нажми на экран или «Дальше»</div>
+
+    <!-- Экран клиффхэнгера между сериями -->
+    <div class="cliffhanger-overlay" id="cliffOverlay">
+      <div class="cliff-small" id="cliffSmall">КОНЕЦ 1 ЧАСТИ</div>
+      <div class="cliff-title" id="cliffTitle">ОНИ УЖЕ НА ЭТАЖЕ</div>
+      <div class="cliff-question" id="cliffQuestion">Что бы ты сделал на месте Артёма? Пиши в комментариях!</div>
+      <button class="btn-continue-big" id="continuePartBtn">▶ СМОТРЕТЬ ПРОДОЛЖЕНИЕ</button>
+    </div>
+  </div>
+
+  <!-- Капс-слоган -->
+  <div class="center-pop-word" id="popWord"></div>
+
+  <!-- Субтитры -->
+  <div class="subtitle-box" id="subtitleBox" title="Нажми для следующей реплики">
+    <div>
+      <div class="subtitle-speaker">
+        <span id="speakerName">🎙️ ВЫЖИВАНИЕ АРТЁМА</span>
+        <span id="sceneCounter">Часть 1 / 10</span>
+      </div>
+      <div class="subtitle-text" id="subtitleText"></div>
+    </div>
+    <div class="sub-step-dots" id="stepDots"></div>
+  </div>
+
+  <!-- Панель управления -->
+  <div class="controls">
+    <button class="btn" id="prevBtn" title="Предыдущий шаг">⬅ Назад</button>
+    <button class="btn btn-next-main" id="nextBtn">Дальше ▶</button>
+    <button class="btn" id="sfxBtn" title="Включить озвучку">🔇 Голос</button>
+  </div>
+</div>
+
+<script>
+// Единая история ОДНОГО персонажа — Артёма, где собраны все мемы и сюжетные дыры
+const scenes = [
+  {
+    chapter: "ЧАСТЬ 1 • 32 ЭТАЖ",
+    battery: "🪫 3% (Хватит на месяц)",
+    pop: "ОН ВСЁ <span class='hl-red'>ПРОСПАЛ</span>",
+    cliffTitle: "ЧАСТЬ 2: МАСТЕР-КЛЮЧ",
+    cliffQuestion: "В абсолютно пустом доме кто-то медленно вставил ключ в замок Артёма. Открыть или задвинуть щеколду?",
+    subtitles: [
+      "Артём проснулся в 9:40 утра на 32 этаже. Он уснул в наушниках с шумоподавлением, поэтому не заметил, как в городе одновременно наступил глобальный блэкаут и взорвался химзавод.",
+      "Из города за полчаса уехали все 35 000 человек. Остался только Артём и почему-то ещё 600 соседей, которые материализуются позже по сюжету.",
+      "На телефоне 47 пропущенных от мамы. Чтобы спасти сына, мама написала в городской чат на 12 000 мародёров его точный адрес, этаж, код от домофона и где лежат ключи.",
+      "Первым делом Артём набирает полную ванну воды за 4 минуты, но тут в полной тишине кто-то снаружи вставляет ключ в его дверь..."
+    ],
+    renderSVG: () => `
+      <div class="stamp-red" style="top: 15px; right: 15px;">ШУМОДАВ 100%</div>
+      <div class="pill-badge pill-yellow" style="top: 65px; left: 15px;">В ГОРОДЕ 0 ЧЕЛОВЕК (НО В ДОМЕ 600)</div>
+      <svg viewBox="0 0 400 380">
+        <!-- Окно с жёлтым облаком и блэкаутом -->
+        <rect x="25" y="45" width="145" height="210" fill="#18202c" stroke="#3b4252" stroke-width="4"/>
+        <circle cx="95" cy="110" r="45" fill="rgba(245,197,66,0.22)"/>
+        <text x="68" y="115" fill="#f5c542" font-size="18" font-weight="900">NH₃</text>
+        <rect x="40" y="160" width="35" height="90" fill="#0d1117"/>
+        <rect x="90" y="140" width="45" height="110" fill="#0d1117"/>
+        <text x="35" y="275" fill="#8d99ae" font-size="10" font-weight="bold">ЗА ОКНОМ: БЛЭКАУТ + АММИАК</text>
+
+        <!-- Айфон с чатом мамы -->
+        <rect x="200" y="45" width="170" height="285" rx="20" fill="#090c10" stroke="#5c677d" stroke-width="3"/>
+        <text x="235" y="85" fill="#fff" font-size="26" font-weight="900">09:40</text>
+        <rect x="212" y="100" width="146" height="44" rx="8" fill="#1e293b"/>
+        <text x="220" y="116" fill="#4ade80" font-size="10" font-weight="bold">📞 Мама (47 пропущенных)</text>
+        <text x="220" y="132" fill="#cbd5e1" font-size="9">«Мы на выходных в Москве!»</text>
+
+        <rect x="212" y="155" width="146" height="95" rx="8" fill="#1d3557"/>
+        <text x="220" y="172" fill="#f5c542" font-size="9.5" font-weight="bold">Чат «Ольховск | Мародёры»</text>
+        <text x="220" y="188" fill="#fff" font-size="9">Мама: Люди! Мой сын Артём</text>
+        <text x="220" y="201" fill="#fff" font-size="9">один дома! Ул. Лесная 12,</text>
+        <text x="220" y="214" fill="#fff" font-size="9">32 этаж, код 1234, деньги в</text>
+        <text x="220" y="227" fill="#fff" font-size="9">тумбочке! Заберите его!</text>
+        <text x="275" y="242" fill="#94a3b8" font-size="8">👁 12 408 просм.</text>
+      </svg>
+    `
+  },
+  {
+    chapter: "ЧАСТЬ 2 • ПЫЛЕСОС И ЗАДВИЖКА",
+    battery: "🪫 3% (Энергосбережение)",
+    pop: "ЗАДВИЖКА <span class='hl-yellow'>РЕШАЕТ</span>",
+    cliffTitle: "ЧАСТЬ 3: МОРЗЯНКА ИЗ ТРУБЫ",
+    cliffQuestion: "Ночью кто-то снизу начал отбивать сигнал SOS по батарее. Идти проверять или достать мамину пудреницу?",
+    subtitles: [
+      "В замке поворачивается Мастер-ключ управляющей компании — один ключ, который почему-то подходит ко всем 400 бронедверям жильцов.",
+      "Но Артём не держит дверь плечом. Он молча задвигает ночную задвижку! Сборщики с Мастер-ключом в шоке уходят: против щеколды за 150 рублей их банда бессильна.",
+      "Артём прячет еду в три гениальных тайника: за ванну, в морозилку и в старый пылесос. А на стол кладёт одну макаронину — пусть думают, что это всё.",
+      "Утром он выходит в коридор, сам рисует на своей двери меловой крест «ПУСТО» и высыпает мусор у порога. Стелс прокачан на 100."
+    ],
+    renderSVG: () => `
+      <div class="pill-badge pill-green" style="top: 15px; left: 15px;">1 КЛЮЧ = 400 РАЗНЫХ ЗАМКОВ</div>
+      <div class="stamp-red" style="bottom: 15px; right: 15px;">РАЗГРАБЛЕНО</div>
+      <svg viewBox="0 0 400 380">
+        <!-- Дверь с крестом и задвижкой -->
+        <rect x="35" y="55" width="130" height="240" fill="#5c4033" stroke="#3e2723" stroke-width="4"/>
+        <line x1="55" y1="95" x2="145" y2="215" stroke="#fff" stroke-width="5"/>
+        <line x1="145" y1="95" x2="55" y2="215" stroke="#fff" stroke-width="5"/>
+        <!-- Задвижка -->
+        <rect x="125" y="145" width="38" height="12" rx="3" fill="#ced4da" stroke="#111" stroke-width="2"/>
+        <text x="45" y="80" fill="#f5c542" font-size="11" font-weight="bold">КВ. 32 • АРТЁМ</text>
+        <!-- Мусор у двери -->
+        <circle cx="60" cy="295" r="14" fill="#2b2d42"/><circle cx="135" cy="295" r="12" fill="#2b2d42"/>
+
+        <!-- Схема 3 тайников справа -->
+        <rect x="195" y="55" width="175" height="240" fill="#161b26" stroke="#4a5568" stroke-width="2"/>
+        <text x="210" y="78" fill="#f5c542" font-size="11" font-weight="bold">ТАЙНИКИ АРТЁМА:</text>
+        <rect x="210" y="92" width="145" height="42" rx="6" fill="#1e293b"/>
+        <text x="220" y="117" fill="#4ade80" font-size="11" font-weight="bold">① В старом пылесосе</text>
+        <rect x="210" y="144" width="145" height="42" rx="6" fill="#1e293b"/>
+        <text x="220" y="169" fill="#4ade80" font-size="11" font-weight="bold">② В морозилке (шкаф)</text>
+        <rect x="210" y="196" width="145" height="42" rx="6" fill="#1e293b"/>
+        <text x="220" y="221" fill="#4ade80" font-size="11" font-weight="bold">③ За панелью ванны</text>
+        <text x="210" y="265" fill="#ff6b6b" font-size="10" font-weight="bold">На виду: 0.5 макаронины</text>
+      </svg>
+    `
+  },
+  {
+    chapter: "ЧАСТЬ 3 • СКВОЗНЯК И ПУДРЕНИЦЫ",
+    battery: "🪫 2% (Снимает с зумом)",
+    pop: "ДУЭЛЬ НА <span class='hl-yellow'>ПУДРЕНИЦАХ</span>",
+    cliffTitle: "ЧАСТЬ 4: ПРЫЖОК НА ВЕЛИКЕ",
+    cliffQuestion: "В зеркальце снизу на Артёма кто-то посмотрел в ответ! А в дверь уже ломятся. Куда бежать?",
+    subtitles: [
+      "В квартире +9°C. Артём ставит посреди комнаты летнюю палатку, зажигает одну свечку и просто дышит. За минуту в палатке становится +18°C. Законы термодинамики вышли из чата.",
+      "В 02:40 ночи по батарее стучат: три коротких, три длинных, три коротких. Артём обматывает трубу восемью одеялами — теперь его квартиры не существует.",
+      "Он приматывает скотчем мамину пудреницу к палке от швабры и заглядывает с балкона в окно 31 этажа. Там никого нет!",
+      "Только сквозняк из форточки качает молоток на проволоке и сам с идеальными паузами отстукивает азбуку Морзе! А с 30 этажа в его пудреницу уже смотрит сосед через свою пудреницу..."
+    ],
+    renderSVG: () => `
+      <div class="pill-badge pill-yellow" style="top: 15px; left: 15px;">ПАЛАТКА + ДЫХАНИЕ = +18°C</div>
+      <div class="pill-badge pill-red" style="top: 52px; right: 15px;">СКВОЗНЯК СДАЛ ЭКЗАМЕН ПО РАДИОСВЯЗИ</div>
+      <svg viewBox="0 0 400 380">
+        <!-- Палатка на 32 этаже -->
+        <line x1="0" y1="160" x2="290" y2="160" stroke="#3b4252" stroke-width="6"/>
+        <path d="M30 160 Q85 75 140 160 Z" fill="#f4a261" stroke="#e76f51" stroke-width="3"/>
+        <circle cx="85" cy="145" r="5" fill="#fff"/>
+        <text x="45" y="75" fill="#4ade80" font-size="11" font-weight="bold">ВНУТРИ +18°C</text>
+
+        <!-- Артём со шваброй-пудреницей -->
+        <circle cx="240" cy="105" r="10" fill="#d4a373"/>
+        <rect x="230" y="115" width="20" height="45" fill="#2b2d42"/>
+        <line x1="250" y1="125" x2="335" y2="235" stroke="#dda15e" stroke-width="4"/>
+        <circle cx="338" cy="238" r="13" fill="#a8dadc" stroke="#fff" stroke-width="2.5"/>
+
+        <!-- 31 этаж: батарея и молоток -->
+        <rect x="110" y="240" width="60" height="45" fill="#ced4da" stroke="#495057" stroke-width="2"/>
+        <line x1="185" y1="180" x2="175" y2="255" stroke="#f5c542" stroke-width="2"/>
+        <rect x="166" y="252" width="16" height="10" fill="#e63946"/>
+        <text x="80" y="225" fill="#f5c542" font-size="12" font-weight="bold">• • • — — — • • • (SOS)</text>
+
+        <!-- Ответная пудреница снизу -->
+        <line x1="250" y1="360" x2="335" y2="275" stroke="#dda15e" stroke-width="4"/>
+        <circle cx="338" cy="272" r="13" fill="#a8dadc" stroke="#e63946" stroke-width="2.5"/>
+      </svg>
+    `
+  },
+  {
+    chapter: "ЧАСТЬ 4 • ВЕЛО-ПАРКУР НА 100 МЕТРАХ",
+    battery: "🪫 2% (Не садится)",
+    pop: "ПОЛОТЕНЦЕ <span class='hl-yellow'>ПОПОЛАМ</span>",
+    cliffTitle: "ЧАСТЬ 5: БУНКЕР И АЙФОН",
+    cliffQuestion: "Мародёры заметили, как Артём снимает их фургон, и зажали его в подвале школы. Как отправить видео без сети?",
+    subtitles: [
+      "Задвижка на двери трещит — к Артёму ломятся сборщики. Он перебегает на 33 этаж и хочет спуститься по балкону обратно на 32-й.",
+      "Но тут Артём вспоминает: позавчера он сам наглухо зашил свой балкон фанерой и срезал болгаркой перила! Первое правило: строишь стену — не забудь, что ты сам за ней живёшь.",
+      "Снаружи на высоте 100 метров ураган и облако аммиака с химзавода. Артём мочит полотенце чайной ложкой лимонной кислоты, берёт свой велосипед из кладовки...",
+      "И по бельевой верёвке в полной темноте съезжает на велике с 33 на 31 этаж прямо сквозь аммиак! А по дороге встречает девочку с хаски и рвёт своё полотенце пополам."
+    ],
+    renderSVG: () => `
+      <div class="timer-box">
+        <div class="timer-label">ЗАДВИЖКА ГНЁТСЯ</div>
+        <div class="timer-digits">00:01</div>
+      </div>
+      <div class="pill-badge pill-green" style="bottom: 15px; right: 15px;">БЕЗ ОЧКОВ В АММИАКЕ = НОРМ</div>
+      <svg viewBox="0 0 400 380">
+        <!-- Дом -->
+        <rect x="0" y="20" width="140" height="350" fill="#181e29" stroke="#2b3548" stroke-width="2"/>
+        <rect x="140" y="65" width="50" height="8" fill="#4a5568"/>
+        <text x="15" y="70" fill="#fff" font-size="11" font-weight="bold">33 ЭТАЖ</text>
+
+        <!-- Зашитый фанерой 32 этаж -->
+        <rect x="85" y="140" width="50" height="75" fill="#bc6c25" stroke="#dda15e" stroke-width="2"/>
+        <line x1="85" y1="140" x2="135" y2="215" stroke="#e63946" stroke-width="3"/>
+        <line x1="135" y1="140" x2="85" y2="215" stroke="#e63946" stroke-width="3"/>
+        <text x="8" y="175" fill="#ff6b6b" font-size="10" font-weight="bold">СВОЯ ЖЕ ФАНЕРА</text>
+
+        <rect x="140" y="310" width="50" height="8" fill="#4a5568"/>
+        <text x="15" y="315" fill="#fff" font-size="11" font-weight="bold">31 ЭТАЖ</text>
+
+        <!-- Веревка -->
+        <line x1="175" y1="73" x2="175" y2="310" stroke="#f5c542" stroke-width="3" stroke-dasharray="8,4"/>
+
+        <!-- Артём на велосипеде на верёвке + полполотенца -->
+        <g class="floating">
+          <circle cx="195" cy="165" r="14" fill="none" stroke="#e63946" stroke-width="3"/>
+          <circle cx="195" cy="210" r="14" fill="none" stroke="#e63946" stroke-width="3"/>
+          <line x1="195" y1="165" x2="195" y2="210" stroke="#e63946" stroke-width="3"/>
+          <circle cx="215" cy="180" r="10" fill="#d4a373"/>
+          <!-- Полотенце в красную полоску -->
+          <rect x="208" y="181" width="22" height="8" fill="#fff" stroke="#e63946" stroke-width="2"/>
+          <!-- Хаски -->
+          <rect x="232" y="185" width="24" height="18" rx="4" fill="#94a3b8"/>
+          <text x="230" y="178" fill="#f5c542" font-size="9" font-weight="bold">🐺 ХАСКИ</text>
+        </g>
+
+        <!-- Облако аммиака -->
+        <circle cx="320" cy="185" r="65" fill="rgba(245,197,66,0.2)"/>
+        <text x="275" y="190" fill="#f5c542" font-size="14" font-weight="900">ВЕТЕР 100 М</text>
+      </svg>
+    `
+  },
+  {
+    chapter: "ЧАСТЬ 5 • 200 IQ СДЕЛКА С МАРОДЁРАМИ",
+    battery: "🪫 1% • Загрузка 12%",
+    pop: "ОТДАЛ <span class='hl-red'>АЙФОН</span> САМ",
+    cliffTitle: "ЧАСТЬ 6: БАШЕННЫЙ КРАН",
+    cliffQuestion: "Артём выбрался через запасной люк бункера прямо на стройку. Куда прятаться от дрона мародёров?",
+    subtitles: [
+      "Спустившись в подвал и выехав из второго подъезда, Артём прячется от дрона под жёлтым осенним деревом и забегает в бункер Школы №2.",
+      "На полке в открытом школьном подвале его, разумеется, ждёт новенький ящик редких спецпатронов ДПГ-3 от аммиака!",
+      "За гермодверью стоят мародёры: они бросили выносить телевизоры из магазина, потому что Артём снял номер их фургона. Видео на 38 МБ зависло на 12% — в бункере нет сети.",
+      "И тут Артём выдаёт мув века: он сам отдаёт заблокированный Айфон мародёрам! Ведь воры никогда не выключают телефоны, а сразу несут их наверх ловить 5G, чтобы компромат на них догрузился в городской чат!"
+    ],
+    renderSVG: () => `
+      <div class="pill-badge pill-yellow" style="top: 15px; left: 15px;">ЛУТ В ШКОЛЕ: ЯЩИК ДПГ-3</div>
+      <div class="stamp-red" style="top: 55px; right: 15px;">ГЕНИЙ ТАКТИКИ</div>
+      <svg viewBox="0 0 400 380">
+        <!-- Гермодверь -->
+        <rect x="35" y="75" width="130" height="235" rx="6" fill="#2b3548" stroke="#4a5568" stroke-width="4"/>
+        <circle cx="100" cy="190" r="26" fill="none" stroke="#8d99ae" stroke-width="4"/>
+        <line x1="74" y1="190" x2="126" y2="190" stroke="#8d99ae" stroke-width="4"/>
+        <line x1="100" y1="164" x2="100" y2="216" stroke="#8d99ae" stroke-width="4"/>
+        <text x="48" y="105" fill="#cbd5e1" font-size="10" font-weight="bold">БУНКЕР ШКОЛЫ №2</text>
+
+        <!-- Схема подъема Айфона к сети -->
+        <rect x="200" y="75" width="165" height="235" rx="14" fill="#111622" stroke="#3b4252" stroke-width="2"/>
+        <text x="215" y="102" fill="#4ade80" font-size="11" font-weight="bold">📶 НАВЕРХУ: 5G СЕТЬ</text>
+        <line x1="280" y1="230" x2="280" y2="120" stroke="#f5c542" stroke-width="3" stroke-dasharray="5,5"/>
+        <polygon points="274,125 286,125 280,112" fill="#f5c542"/>
+        <rect x="245" y="235" width="70" height="55" rx="8" fill="#000" stroke="#5c677d" stroke-width="2"/>
+        <text x="253" y="260" fill="#ffd166" font-size="10" font-weight="bold">⏳ 12%</text>
+        <text x="253" y="275" fill="#fff" font-size="8">38,2 МБ</text>
+      </svg>
+    `
+  },
+  {
+    chapter: "ЧАСТЬ 6 • НЕПРИСТУПНЫЙ КРАН",
+    battery: "🪫 1% (Второй телефон в кармане)",
+    pop: "СТРЕЛКА <span class='hl-yellow'>↑ 60 МЕТРОВ</span>",
+    cliffTitle: "ЧАСТЬ 7: ПОБЕГ ПО РЕМНЯМ",
+    cliffQuestion: "На третью ночь с соседнего пустого крана замигал фонарь, а снизу приставили лестницу. У Артёма 7 минут!",
+    subtitles: [
+      "Выбравшись через запасной выход бункера на стройку, Артём видит башенный кран. Первое правило: если вокруг апокалипсис — лезь на 60 метров вверх!",
+      "За последние 10 секунд солярки в генераторе Артём поднимает крюком нижний пролёт лестницы и отводит в сторону. Теперь наверх не залезть никому (и не слезть тоже).",
+      "В кабине 1,5 литра воды. Артём режет пакет на крыше, и утренняя роса даёт ему по стакану воды в день.",
+      "А внизу собираются 12 рейдеров! Они бросили грабить банки и супермаркеты, купили краску, нарисовали на бетоне огромную стрелку «ВВЕРХ 60 МЕТРОВ» и три дня осаждают кран ради полторашки Артёма!"
+    ],
+    renderSVG: () => `
+      <div class="pill-badge pill-green" style="top: 15px; left: 15px;">ПАКЕТ НА КРЫШЕ = БЕСКОНЕЧНАЯ РОСА</div>
+      <div class="pill-badge pill-yellow" style="bottom: 15px; left: 15px;">12 РЕЙДЕРОВ ОХОТЯТСЯ ЗА 1 БУТЫЛКОЙ</div>
+      <svg viewBox="0 0 400 380">
+        <!-- Мачта крана -->
+        <rect x="130" y="35" width="26" height="310" fill="none" stroke="#f5c542" stroke-width="3"/>
+        <rect x="50" y="35" width="280" height="12" fill="none" stroke="#f5c542" stroke-width="3"/>
+        <!-- Кабина и пакет -->
+        <polygon points="110,18 180,18 155,45 135,45" fill="rgba(144,224,239,0.3)" stroke="#00b4d8" stroke-width="2"/>
+        <rect x="118" y="45" width="55" height="45" rx="5" fill="#d8d2c5" stroke="#f5c542" stroke-width="2"/>
+        <circle cx="145" cy="68" r="8" fill="#d4a373"/>
+
+        <!-- Отведенная лестница на тросе -->
+        <line x1="270" y1="47" x2="270" y2="250" stroke="#adb5bd" stroke-width="2"/>
+        <rect x="263" y="250" width="14" height="65" fill="none" stroke="#ced4da" stroke-width="2"/>
+
+        <!-- Стрелка 60 метров и толпа внизу -->
+        <rect x="165" y="295" width="90" height="32" rx="4" fill="#2b303c" stroke="#fff" stroke-width="1.5"/>
+        <text x="172" y="315" fill="#fff" font-size="12" font-weight="900">↑ 60 МЕТРОВ</text>
+        <circle cx="65" cy="335" r="7" fill="#d4a373"/><rect x="59" y="342" width="12" height="18" fill="#e63946"/>
+        <circle cx="85" cy="335" r="7" fill="#d4a373"/><rect x="79" y="342" width="12" height="18" fill="#457b9d"/>
+        <circle cx="105" cy="335" r="7" fill="#d4a373"/><rect x="99" y="342" width="12" height="18" fill="#2a9d8f"/>
+      </svg>
+    `
+  },
+  {
+    chapter: "ЧАСТЬ 7 • РЕМНИ И НЕОХРАНЯЕМАЯ ТУШЁНКА",
+    battery: "🪫 1% (Режим полёта со стрелы)",
+    pop: "СКЛАД <span class='hl-yellow'>БЕЗ ОХРАНЫ</span>",
+    cliffTitle: "ЧАСТЬ 8: ЗАВАРЕННЫЙ ТЦ",
+    cliffQuestion: "С мешком тушёнки Артём забегает в соседний Торговый Центр, где объявили техническую проверку на час...",
+    subtitles: [
+      "Ночью рейдеры приставили лестницу к крану. Артём вешает куртку на кресло и кладёт фонарь на пульт — снизу все 100% верят, что куртка это живой человек.",
+      "Сам Артём ползёт на животе по 50-метровой решётке стрелы в ураган, дыша в рукав. По стальному тросу съезжать нельзя — он в смазке, сожжёт ладони до мяса!",
+      "Поэтому Артём связывает два 5-метровых ремня, вяжет на них 20 узлов (почему-то ремень от узлов не стал короче) и спускается на крышу недостроя.",
+      "На втором этаже он натыкается на стратегический склад рейдеров: гора тушёнки и крупы! Ведь все 12 рейдеров ушли штурмовать пустую куртку на кране и оставили склад вообще без охраны!"
+    ],
+    renderSVG: () => `
+      <div class="timer-box">
+        <div class="timer-label">НА СБОРЫ ТУШЁНКИ</div>
+        <div class="timer-digits">00:10</div>
+      </div>
+      <div class="pill-badge pill-red" style="top: 80px; left: 15px;">СТАЛЬНОЙ ТРОС ✖</div>
+      <div class="pill-badge pill-green" style="top: 80px; right: 15px;">РЕМЕНЬ С УЗЛАМИ ✔</div>
+      <svg viewBox="0 0 400 380">
+        <!-- Стрела сверху -->
+        <rect x="20" y="45" width="360" height="14" fill="none" stroke="#f5c542" stroke-width="3"/>
+        <!-- Ремень с узлами -->
+        <line x1="120" y1="59" x2="120" y2="210" stroke="#e76f51" stroke-width="8"/>
+        <ellipse cx="120" cy="85" rx="10" ry="5" fill="#bc6c25"/>
+        <ellipse cx="120" cy="115" rx="10" ry="5" fill="#bc6c25"/>
+        <ellipse cx="120" cy="145" rx="10" ry="5" fill="#bc6c25"/>
+        <ellipse cx="120" cy="175" rx="10" ry="5" fill="#bc6c25"/>
+
+        <!-- Склад тушёнки на 2 этаже -->
+        <rect x="190" y="185" width="180" height="160" fill="#161b26" stroke="#4a5568" stroke-width="3"/>
+        <rect x="210" y="295" width="32" height="32" fill="#8d6e63" stroke="#5d4037" stroke-width="2"/>
+        <rect x="245" y="295" width="32" height="32" fill="#8d6e63" stroke="#5d4037" stroke-width="2"/>
+        <rect x="280" y="295" width="32" height="32" fill="#8d6e63" stroke="#5d4037" stroke-width="2"/>
+        <rect x="228" y="260" width="32" height="32" fill="#8d6e63" stroke="#5d4037" stroke-width="2"/>
+        <rect x="263" y="260" width="32" height="32" fill="#8d6e63" stroke="#5d4037" stroke-width="2"/>
+        <!-- Банка тушёнки -->
+        <rect x="250" y="210" width="26" height="34" rx="3" fill="#ced4da"/>
+        <rect x="250" y="220" width="26" height="14" fill="#e63946"/>
+        <text x="208" y="205" fill="#f5c542" font-size="10" font-weight="bold">ОХРАНА СКЛАДА: 0 ЧЕЛ.</text>
+      </svg>
+    `
+  },
+  {
+    chapter: "ЧАСТЬ 8 • ТОРГОВЫЙ ЦЕНТР И ГОРДЕЕВ",
+    battery: "🪫 1% (7-й день на 1%)",
+    pop: "МЫ НЕ ЗАПЕРТЫ. <span class='hl-red'>МЫ СПРЯТАНЫ.</span>",
+    cliffTitle: "ЧАСТЬ 9: ЛИФТ-РАКЕТА",
+    cliffQuestion: "Из запертого на цепочку кинотеатра кто-то кашляет: «Нас тут 39, нужен сороковой». А сзади щёлкнул фонарь Гордеева!",
+    subtitles: [
+      "С мешком тушёнки Артём прячется в ТЦ. Внутри 200 человек, а двери снаружи заварены листом железа. Всем заправляет старший охранник Гордеев (20 лет в охране, тихий голос).",
+      "Артём сидит в вентиляции и на своём бессмертном 1% заряда смотрит видео с 1-го дня: в 11:40 штаб кричал Гордееву по рации: «Эвакуация через 20 минут, выводите людей!»",
+      "Но Гордеев в этот момент грабил ювелирный! И вместо того чтобы спокойно сесть в автобус с золотом и уехать, он решил запереть САМОГО СЕБЯ в ТЦ посреди ядовитого облака с 200 свидетелями!",
+      "Тех, кто задавал вопросы о логике его плана, Гордеев уводил в кинотеатр и запирал на велосипедную цепочку. Оттуда каждую ночь кашляли 39 человек, но 160 человек в холле ничего не замечали."
+    ],
+    renderSVG: () => `
+      <div class="pill-badge pill-red" style="top: 15px; left: 15px;">200 ВНУТРИ − 160 В СПИСКЕ = 40 ЛИШНИХ</div>
+      <div class="stamp-red" style="bottom: 15px; right: 15px;">ЗАВАРЕНО</div>
+      <svg viewBox="0 0 400 380">
+        <!-- Дверь кинотеатра с цепью -->
+        <rect x="25" y="70" width="145" height="250" fill="#1b2230" stroke="#3b4252" stroke-width="3"/>
+        <line x1="97" y1="70" x2="97" y2="320" stroke="#090c10" stroke-width="4"/>
+        <text x="42" y="102" fill="#e63946" font-size="14" font-weight="900" letter-spacing="1.5">КИНОТЕАТР</text>
+        <ellipse cx="77" cy="195" rx="8" ry="5" fill="none" stroke="#ced4da" stroke-width="3"/>
+        <ellipse cx="90" cy="195" rx="8" ry="5" fill="none" stroke="#ced4da" stroke-width="3"/>
+        <ellipse cx="103" cy="195" rx="8" ry="5" fill="none" stroke="#ced4da" stroke-width="3"/>
+        <ellipse cx="116" cy="195" rx="8" ry="5" fill="none" stroke="#ced4da" stroke-width="3"/>
+        <rect x="89" y="202" width="16" height="18" rx="2" fill="#f5c542"/>
+        <!-- Глаз в щели -->
+        <ellipse cx="97" cy="160" rx="7" ry="4" fill="#fff"/><circle cx="97" cy="160" r="2.5" fill="#000"/>
+        <text x="38" y="255" fill="#94a3b8" font-size="9.5">«Кхе-кхе, нас тут 39,</text>
+        <text x="38" y="268" fill="#94a3b8" font-size="9.5">никто в ТЦ нас не слышит»</text>
+
+        <!-- Гордеев справа -->
+        <g transform="translate(205, 80)">
+          <path d="M25 45 Q75 15 125 45 Z" fill="#1d2d44"/>
+          <rect x="25" y="42" width="100" height="8" fill="#f5c542"/>
+          <rect x="35" y="50" width="80" height="85" rx="35" fill="#e0afa0"/>
+          <circle cx="58" cy="82" r="4" fill="#1d2d44"/><circle cx="92" cy="82" r="4" fill="#1d2d44"/>
+          <path d="M55 110 Q75 100 95 110" stroke="#ced4da" stroke-width="5" fill="none"/>
+          <rect x="20" y="135" width="110" height="105" rx="10" fill="#1d2d44"/>
+          <rect x="68" y="98" width="14" height="45" rx="6" fill="#e0afa0" stroke="#bc8a7e" stroke-width="2"/>
+          <text x="102" y="102" fill="#f5c542" font-size="13" font-weight="bold">тсс... 160</text>
+        </g>
+      </svg>
+    `
+  },
+  {
+    chapter: "ЧАСТЬ 9 • ЛИФТ-РАКЕТА И СУПЕР-КАРДИО",
+    battery: "🪫 1% (Вечный двигатель)",
+    pop: "40 ЭТАЖЕЙ ЗА <span class='hl-yellow'>1 МИНУТУ</span>",
+    cliffTitle: "ЧАСТЬ 10: ФИНАЛЬНЫЙ СПИСОК",
+    cliffQuestion: "Дверь на крышу содрогается от удара. Кто оказался быстрее скоростного лифта?",
+    subtitles: [
+      "Гордеев запирает Артёма в подвале ТЦ (который внезапно снова оказался подвалом 40-этажки). Но у Артёма есть план: охранник у двери меняется в 04:00, а сменщик ВСЕГДА опаздывает ровно на 60 секунд!",
+      "В 04:00 дед Савельев из зеркальной комнаты запускает дизельный генератор ровно на одну минуту.",
+      "Артём вбегает в лифт, и обычный пассажирский лифт от старого дизеля взлетает со скоростью гиперзвуковой ракеты — 40 этажей за 55 секунд!",
+      "На крыше Артём ловит рацию с антенной из вешалок и вызывает колонну с Ленинского проспекта. И в эту же секунду в дверь крыши стучит Гордеев — он обогнал лифт пешком по ступенькам с минус первого по сороковой этаж!"
+    ],
+    renderSVG: () => `
+      <div class="timer-box">
+        <div class="timer-label">ФОРСАЖ ОТ ДИЗЕЛЯ</div>
+        <div class="timer-digits">00:58</div>
+      </div>
+      <div class="pill-badge pill-green" style="top: 78px; left: 15px;">СКОРОСТЬ КОМЕНДАНТА: 45 КМ/Ч ВЕРТИКАЛЬНО</div>
+      <svg viewBox="0 0 400 380">
+        <!-- Лифт-ракета -->
+        <rect x="55" y="55" width="130" height="295" fill="#181e29" stroke="#f5c542" stroke-width="2"/>
+        <rect x="145" y="55" width="32" height="295" fill="#090c10" stroke="#e63946" stroke-width="2"/>
+        <rect x="149" y="85" width="24" height="34" fill="#f5c542" class="shaking"/>
+        <polygon points="153,119 169,119 161,165" fill="#e63946"/>
+        <text x="65" y="85" fill="#f5c542" font-size="11" font-weight="bold">ЛИФТ: МАХ 3</text>
+
+        <!-- Лестница с бегущим Гордеевым -->
+        <rect x="225" y="55" width="135" height="295" fill="#161b26" stroke="#4a5568" stroke-width="2"/>
+        <polyline points="240,335 340,290 240,245 340,200 240,155 340,110 240,75" fill="none" stroke="#e63946" stroke-width="3" stroke-dasharray="6,4"/>
+        <circle cx="245" cy="75" r="10" fill="#e0afa0"/>
+        <text x="235" y="45" fill="#ff6b6b" font-size="10" font-weight="bold">🏃 ГОРДЕЕВ (ПЕШКОМ)</text>
+      </svg>
+    `
+  },
+  {
+    chapter: "ЧАСТЬ 10 • ФИНАЛ: СПИСОК 40",
+    battery: "🪫 1% (Бессмертный Айфон)",
+    pop: "НУ ВОТ. <span class='hl-red'>СОРОК.</span>",
+    cliffTitle: "СГЕНЕРИРОВАТЬ НОВУЮ СЕРИЮ? 🔥",
+    cliffQuestion: "Основной сезон пройден! Но если нажмёшь кнопку ниже — нейросеть на месте сгенерирует новую бесконечную серию приключений Артёма!",
+    subtitles: [
+      "На бумаге — у Артёма есть рация, мешок тушёнки, полпачки лимонной кислоты и мамина пудреница. Была лишь одна проблема.",
+      "В тёмном стекле крыши Артём видит своё лицо, а за спиной из воздуха материализуется Гордеев в оранжевом жилете волонтёра и протягивает ему бутылку воды: «Не бойся, Артём. Мама ждёт».",
+      "Он кладёт перед Артёмом пустой список на 40 мест: «В начале мы говорили, что в городе никого нет, но утром приедет автобус ровно на 40 человек. Решать, кто поедет, почему-то будешь ты».",
+      "Артём вычёркивает из списка Лизу и вписывает туда: Сквозняк с молотком, Хаски, 40 пудрениц и Свой Айфон с 1% заряда. Конец сезона!"
+    ],
+    renderSVG: () => `
+      <div class="stamp-red" style="top: 15px; left: 15px;">ФИНАЛ СЕЗОНА</div>
+      <div class="pill-badge pill-yellow" style="top: 18px; right: 15px;">ПРОДОЛЖЕНИЕ НА BOOSTY</div>
+      <svg viewBox="0 0 400 380">
+        <!-- Отражение в стекле -->
+        <rect x="20" y="65" width="155" height="250" rx="8" fill="#151b26" stroke="#323f59" stroke-width="2"/>
+        <circle cx="68" cy="165" r="22" fill="#6c757d"/>
+        <rect x="45" y="192" width="46" height="75" fill="#495057"/>
+        <circle cx="125" cy="145" r="20" fill="#adb5bd"/>
+        <circle cx="118" cy="142" r="3" fill="#000"/><circle cx="132" cy="142" r="3" fill="#000"/>
+        <rect x="103" y="170" width="44" height="80" fill="#e76f51"/>
+        <rect x="78" y="175" width="15" height="38" rx="3" fill="#4cc9f0" stroke="#fff" stroke-width="1.5"/>
+
+        <!-- Список на 40 мест -->
+        <rect x="195" y="65" width="185" height="250" rx="4" fill="#f8f9fa" stroke="#ced4da" stroke-width="2" transform="rotate(1.5 285 190)"/>
+        <text x="210" y="92" fill="#111" font-size="15" font-weight="900">СПИСОК ЭВАКУАЦИИ</text>
+        <text x="210" y="106" fill="#6c757d" font-size="9" font-weight="bold">РОВНО 40 МЕСТ (НЕ 41 И НЕ 39)</text>
+        <line x1="210" y1="112" x2="365" y2="112" stroke="#adb5bd" stroke-width="1.5"/>
+
+        <text x="210" y="132" fill="#495057" font-size="11.5" text-decoration="line-through">01. Лиза</text>
+        <text x="210" y="152" fill="#111" font-size="11.5" font-weight="bold">02. Артём (32 этаж)</text>
+        <text x="210" y="172" fill="#111" font-size="11.5">03. Сквозняк-радист</text>
+        <text x="210" y="192" fill="#111" font-size="11.5">04. Хаски с полполотенцем</text>
+        <text x="210" y="212" fill="#111" font-size="11.5">05. Пачка лимонной кислоты</text>
+        <text x="210" y="232" fill="#111" font-size="11.5">06. Неохраняемая тушёнка</text>
+        <text x="215" y="280" fill="#e63946" font-size="22" font-weight="900" transform="rotate(-5 260 275)">40. АЙФОН (1%)</text>
+      </svg>
+    `
+  }
+];
+
+// Генератор бесконечных бонусных серий про Артёма после 10 части!
+let bonusPartCounter = 11;
+function generateEndlessBonusScene() {
+  const locations = [
+    "внутри микроволновки на 45 этаже",
+    "на стреле подземного башенного крана",
+    "в примерочной заваренного ларька с шаурмой",
+    "в багажнике фургона мародёров на крыше школы",
+    "в зеркальной шахте лифта между 31 и 33 этажом"
+  ];
+  const items = [
+    "две пачки соды и половинку носка",
+    "пудреницу, привязанную к гаечному ключу",
+    "три пустых ведра из-под росы и лом",
+    "ящик секретных фильтров ДПГ-99 из кабинета биологии",
+    "заблокированный Айфон с 0,5% батареи"
+  ];
+  const villains = [
+    "Комендант Гордеев на велосипеде",
+    "отряд из 40 слепых рейдеров с фонарями",
+    "сквозняк, отбивающий морзянку молотком",
+    "инженер Савельев с двумя мастер-ключами на шее",
+    "дрон мародёров в оранжевом жилете волонтёра"
+  ];
+
+  const loc = locations[Math.floor(Math.random() * locations.length)];
+  const item = items[Math.floor(Math.random() * items.length)];
+  const vil = villains[Math.floor(Math.random() * villains.length)];
+  const num = bonusPartCounter++;
+
+  return {
+    chapter: `БОНУС-ЧАСТЬ ${num} • ИИ-ГЕНЕРАТОР`,
+    battery: `🪫 0.0${num}% (Всё ещё работает)`,
+    pop: `ОСТАЛОСЬ <span class='hl-red'>40 СЕКУНД</span>`,
+    cliffTitle: `ЧАСТЬ ${num + 1}: НОВЫЙ ТВИСТ`,
+    cliffQuestion: `Артём снова переиграл всех на 1% заряда! Нажми, чтобы сгенерировать серию №${num + 1}!`,
+    subtitles: [
+      `Если на ${num}-й день апокалипсиса вы оказались ${loc} — НЕ ДЫШИТЕ. Сначала спросите себя: зачем вы вообще сюда залезли?`,
+      `У Артёма есть ровно 60 секунд и ${item}. Он заклеивает вентиляцию скотчем и вешает свою куртку как приманку.`,
+      `На бумаге — план гениален. Была лишь одна проблема: снаружи уже стоит ${vil} и рисует на бетоне стрелку «АРТЁМ ТУТ».`,
+      `В тёмном отражении пудреницы рука снова протягивает Артёму список на 40 человек и пачку печенья по норме!`
+    ],
+    renderSVG: () => `
+      <div class="timer-box">
+        <div class="timer-label">ДО СМЕНЫ ОХРАНЫ</div>
+        <div class="timer-digits">00:40</div>
+      </div>
+      <div class="stamp-red" style="bottom: 18px; right: 18px;">СЕРИЯ №${num}</div>
+      <div class="pill-badge pill-yellow" style="top: 80px; left: 16px;">НЕЙРОСЕТЬ НЕ ОСТАНОВИТЬ</div>
+      <svg viewBox="0 0 400 380">
+        <rect x="40" y="110" width="320" height="210" rx="12" fill="#161b26" stroke="#f5c542" stroke-width="3"/>
+        <circle cx="130" cy="215" r="28" fill="#d4a373"/>
+        <path d="M98 205 Q130 170 162 205 Z" fill="#f5c542"/>
+        <rect x="105" y="245" width="50" height="60" fill="#e76f51"/>
+        <text x="195" y="165" fill="#4ade80" font-size="13" font-weight="900">✔ 1% БАТАРЕИ</text>
+        <text x="195" y="195" fill="#4ade80" font-size="13" font-weight="900">✔ СПИСОК НА 40 МЕСТ</text>
+        <text x="195" y="225" fill="#4ade80" font-size="13" font-weight="900">✔ МАСТЕР-КЛЮЧ</text>
+        <text x="195" y="255" fill="#e63946" font-size="13" font-weight="900">⚠ ОДНА ПРОБЛЕМА</text>
+      </svg>
+    `
+  };
+}
+
+let currentScene = 0;
+let currentSubIndex = 0;
+let soundEnabled = false;
+let inCliffhanger = false;
+
+const stageEl = document.getElementById("stage");
+const stageContentEl = document.getElementById("stageContent");
+const cliffOverlayEl = document.getElementById("cliffOverlay");
+const cliffSmallEl = document.getElementById("cliffSmall");
+const cliffTitleEl = document.getElementById("cliffTitle");
+const cliffQuestionEl = document.getElementById("cliffQuestion");
+const continuePartBtn = document.getElementById("continuePartBtn");
+
+const popWordEl = document.getElementById("popWord");
+const subtitleBoxEl = document.getElementById("subtitleBox");
+const subtitleTextEl = document.getElementById("subtitleText");
+const stepDotsEl = document.getElementById("stepDots");
+const chapterTagEl = document.getElementById("chapterTag");
+const batteryBadgeEl = document.getElementById("batteryBadge");
+const sceneCounterEl = document.getElementById("sceneCounter");
+const progressContainerEl = document.getElementById("progressContainer");
+const sfxBtn = document.getElementById("sfxBtn");
+
+function rebuildProgressSegments() {
+  progressContainerEl.innerHTML = "";
+  const total = Math.min(scenes.length, 10);
+  for (let i = 0; i < total; i++) {
+    const seg = document.createElement("div");
+    seg.className = "progress-segment";
+    seg.innerHTML = `<div class="progress-fill" id="prog-${i}"></div>`;
+    seg.onclick = (e) => {
+      e.stopPropagation();
+      goToScene(i);
+    };
+    progressContainerEl.appendChild(seg);
+  }
+}
+rebuildProgressSegments();
+
+// Звуковой движок
+let audioCtx = null;
+function playSound(type = "boom") {
+  if (!soundEnabled) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+
+    const now = audioCtx.currentTime;
+    if (type === "boom") {
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(115, now);
+      osc.frequency.exponentialRampToValueAtTime(26, now + 0.45);
+      gain.gain.setValueAtTime(0.35, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+      osc.start(now);
+      osc.stop(now + 0.5);
+    } else if (type === "step") {
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(520, now);
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.start(now);
+      osc.stop(now + 0.1);
+    } else if (type === "cliff") {
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(90, now);
+      osc.frequency.exponentialRampToValueAtTime(40, now + 0.6);
+      gain.gain.setValueAtTime(0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+      osc.start(now);
+      osc.stop(now + 0.65);
+    }
+  } catch (e) {}
+}
+
+function speakText(text) {
+  if (!soundEnabled || !("speechSynthesis" in window)) return;
+  window.speechSynthesis.cancel();
+  const utter = new SpeechSynthesisUtterance(text);
+  utter.lang = "ru-RU";
+  utter.rate = 1.15;
+  utter.pitch = 0.78;
+  window.speechSynthesis.speak(utter);
+}
+
+function updateProgressUI() {
+  const sc = scenes[currentScene];
+  for (let i = 0; i < Math.min(scenes.length, 10); i++) {
+    const fill = document.getElementById(`prog-${i}`);
+    if (!fill) continue;
+    if (i < currentScene) fill.style.width = "100%";
+    else if (i > currentScene) fill.style.width = "0%";
+    else fill.style.width = `${((currentSubIndex + 1) / sc.subtitles.length) * 100}%`;
+  }
+
+  // Точки шагов внутри текущей части
+  stepDotsEl.innerHTML = "";
+  sc.subtitles.forEach((_, idx) => {
+    const d = document.createElement("div");
+    d.className = "step-dot" + (idx === currentSubIndex ? " active" : "");
+    stepDotsEl.appendChild(d);
+  });
+}
+
+function renderScene() {
+  inCliffhanger = false;
+  cliffOverlayEl.classList.remove("show");
+  const sc = scenes[currentScene];
+  chapterTagEl.textContent = sc.chapter;
+  batteryBadgeEl.textContent = sc.battery;
+  sceneCounterEl.textContent = `Часть ${currentScene + 1} • Шаг ${currentSubIndex + 1}/${sc.subtitles.length}`;
+  popWordEl.innerHTML = sc.pop;
+  stageContentEl.innerHTML = sc.renderSVG();
+  playSound("boom");
+  renderSubtitle();
+}
+
+function renderSubtitle() {
+  const sc = scenes[currentScene];
+  const text = sc.subtitles[currentSubIndex];
+  subtitleTextEl.textContent = text;
+  sceneCounterEl.textContent = `Часть ${currentScene + 1} • Шаг ${currentSubIndex + 1}/${sc.subtitles.length}`;
+  updateProgressUI();
+  playSound("step");
+  speakText(text);
+}
+
+function showCliffhanger() {
+  inCliffhanger = true;
+  const sc = scenes[currentScene];
+  cliffSmallEl.textContent = `КОНЕЦ ${currentScene + 1} ЧАСТИ`;
+  cliffTitleEl.textContent = sc.cliffTitle;
+  cliffQuestionEl.textContent = sc.cliffQuestion;
+  continuePartBtn.textContent = `▶ ПРОДОЛЖЕНИЕ (ЧАСТЬ ${currentScene + 2})`;
+  cliffOverlayEl.classList.add("show");
+  playSound("cliff");
+  speakText(sc.cliffTitle + ". " + sc.cliffQuestion);
+}
+
+function advanceStep() {
+  if (inCliffhanger) {
+    goToNextPart();
+    return;
+  }
+  const sc = scenes[currentScene];
+  if (currentSubIndex < sc.subtitles.length - 1) {
+    currentSubIndex++;
+    renderSubtitle();
+  } else {
+    // Показываем экран клиффхэнгера перед следующей серией
+    showCliffhanger();
+  }
+}
+
+function goToNextPart() {
+  if (currentScene < scenes.length - 1) {
+    currentScene++;
+    currentSubIndex = 0;
+    renderScene();
+  } else {
+    // Генерируем бесконечное продолжение!
+    scenes.push(generateEndlessBonusScene());
+    currentScene = scenes.length - 1;
+    currentSubIndex = 0;
+    renderScene();
+  }
+}
+
+function goToScene(idx) {
+  currentScene = idx;
+  currentSubIndex = 0;
+  renderScene();
+}
+
+// Нажатия для перехода к продолжению
+stageEl.onclick = () => advanceStep();
+subtitleBoxEl.onclick = () => advanceStep();
+document.getElementById("nextBtn").onclick = () => advanceStep();
+continuePartBtn.onclick = (e) => {
+  e.stopPropagation();
+  goToNextPart();
+};
+
+document.getElementById("prevBtn").onclick = () => {
+  if (inCliffhanger) {
+    inCliffhanger = false;
+    cliffOverlayEl.classList.remove("show");
+    return;
+  }
+  if (currentSubIndex > 0) {
+    currentSubIndex--;
+    renderSubtitle();
+  } else if (currentScene > 0) {
+    currentScene--;
+    currentSubIndex = scenes[currentScene].subtitles.length - 1;
+    renderScene();
+  }
+};
+
+sfxBtn.onclick = () => {
+  soundEnabled = !soundEnabled;
+  sfxBtn.textContent = soundEnabled ? "🔊 Голос" : "🔇 Голос";
+  sfxBtn.classList.toggle("btn-active", soundEnabled);
+  if (soundEnabled) {
+    playSound("boom");
+    speakText(scenes[currentScene].subtitles[currentSubIndex]);
+  } else if ("speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
+};
+
+// Поддержка пробела и стрелки вправо на клавиатуре
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Space" || e.code === "ArrowRight") {
+    e.preventDefault();
+    advanceStep();
+  } else if (e.code === "ArrowLeft") {
+    document.getElementById("prevBtn").click();
+  }
+});
+
+renderScene();
+</script>
+</body>
+</html>

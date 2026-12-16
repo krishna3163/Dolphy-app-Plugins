@@ -1,0 +1,1010 @@
+__id__ = "ble_shield_ultimate"
+__name__ = "BLE Shield Ultimate"
+__version__ = "6.7.0"
+__author__ = "Claude & WinterBalls"
+__description__ = "Защита от BLE-спама: детектор + щит уведомлений (Root / Shizuku). Сырые пакеты не хранятся и не показываются"
+__icon__ = "rounded:shield"
+
+import json
+import re
+import time
+
+SCAN_ID = "ble_shield_ultimate_scan"
+WINDOW_S = 3.0
+STORM_HOLD_S = 10.0
+ALERT_COOLDOWN_S = 30.0
+MAX_TRACKED = 600
+MAX_EVENTS = 12
+
+# Не трогаем ble_scan_always_enabled: это не защита от BLE-спама,
+# а системная настройка фонового сканирования, которая может мешать диагностике.
+SYSTEM_FLAGS = [
+    ("global", "heads_up_notifications_enabled", "всплывающие уведомления"),
+]
+
+CLASSES = {
+    "apple_pairing": ("iPhone: окна AirPods/Beats", 2),
+    "apple_action": ("iPhone: Apple TV / настройка", 2),
+    "samsung": ("Samsung: Easy Setup (Buds/Watch)", 2),
+    "fast_pair": ("Android: Google Fast Pair", 1),
+    "xiaomi": ("Xiaomi / Redmi / POCO / Speaker", 1),
+    "vivo": ("Vivo", 1),
+    "iqoo": ("iQOO", 1),
+}
+
+APPLE_CID = 0x004C
+APPLE_POPUP = {0x07: "apple_pairing", 0x0F: "apple_action"}
+SAMSUNG_CID = 0x0075
+FAST_PAIR_UUID = "fe2c"
+XIAOMI_CIDS = {0x038F}
+XIAOMI_UUIDS = {"fe95"}
+VIVO_CIDS = set()
+VIVO_UUIDS = set()
+IQOO_CIDS = set()
+IQOO_UUIDS = set()
+
+_CID_KEYS = ("manufacturerId", "manufacturer_id", "companyId", "company_id", "cid")
+_MFG_KEYS = ("manufacturerData", "manufacturer_data", "manufacturer", "mfgData", "manufacturerSpecificData")
+_RAW_KEYS = ("scanRecord", "scan_record", "rawData", "raw_data", "raw", "advData", "adv_data", "record")
+_ADDR_KEYS = ("address", "mac", "bluetoothAddress", "bluetooth_address", "deviceId", "device_id", "id")
+_BASE_UUID_TAIL = "-0000-1000-8000-00805f9b34fb"
+
+
+def _to_bytes(v):
+    if v is None:
+        return b""
+    if isinstance(v, (bytes, bytearray)):
+        return bytes(v)
+    if isinstance(v, (list, tuple)):
+        try:
+            return bytes(int(x) & 0xFF for x in v)
+        except Exception:
+            return b""
+    if isinstance(v, str):
+        s = v.strip().replace(" ", "").replace(":", "").replace("-", "")
+        if s[:2].lower() == "0x":
+            s = s[2:]
+        if s and len(s) % 2 == 0:
+            try:
+                return bytes.fromhex(s)
+            except ValueError:
+                return b""
+    return b""
+
+
+def _cid(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, str):
+        s = v.strip().lower()
+        try:
+            if s.startswith("0x"):
+                return int(s, 16)
+            if s.isdigit() and not (len(s) == 4 and s[0] == "0"):
+                return int(s)
+            return int(s, 16)
+        except ValueError:
+            return None
+    return None
+
+
+def _uuid16(u):
+    s = str(u).strip().lower()
+    if s.startswith("0x"):
+        s = s[2:]
+    if len(s) == 36 and s.startswith("0000") and s.endswith(_BASE_UUID_TAIL):
+        return s[4:8]
+    if len(s) == 8 and s.startswith("0000"):
+        return s[4:]
+    if len(s) == 4:
+        return s
+    return None
+
+
+def _parse_ad(data):
+    mfg, uuids = [], set()
+    i, n = 0, len(data)
+    while i < n:
+        ln = data[i]
+        if ln == 0 or i + 1 + ln > n:
+            break
+        t = data[i + 1]
+        d = data[i + 2:i + 1 + ln]
+        if t == 0xFF and len(d) >= 2:
+            mfg.append((d[0] | (d[1] << 8), bytes(d[2:])))
+        elif t == 0x16 and len(d) >= 2:
+            uuids.add("%04x" % (d[0] | (d[1] << 8)))
+        elif t in (0x02, 0x03):
+            for j in range(0, len(d) - 1, 2):
+                uuids.add("%04x" % (d[j] | (d[j + 1] << 8)))
+        i += 1 + ln
+    return mfg, uuids
+
+
+def _mfg_entries(item):
+    out = []
+    flat = None
+    for k in _CID_KEYS:
+        if k in item:
+            flat = _cid(item[k])
+            break
+    for k in _MFG_KEYS:
+        if k not in item:
+            continue
+        v = item[k]
+        if isinstance(v, dict):
+            for ck, cv in v.items():
+                c = _cid(ck)
+                if c is not None:
+                    out.append((c, _to_bytes(cv)))
+        elif isinstance(v, list) and v and isinstance(v[0], dict):
+            for e in v:
+                c = None
+                for kk in _CID_KEYS + ("id",):
+                    if kk in e:
+                        c = _cid(e[kk])
+                        break
+                b = b""
+                for kk in ("data", "value", "hex", "bytes"):
+                    if kk in e:
+                        b = _to_bytes(e[kk])
+                        break
+                if c is not None:
+                    out.append((c, b))
+        else:
+            b = _to_bytes(v)
+            if flat is not None:
+                out.append((flat, b))
+            elif len(b) >= 2:
+                out.append((b[0] | (b[1] << 8), b[2:]))
+    return out
+
+
+def _uuid_set(item):
+    out = set()
+    for k in ("serviceUuids", "service_uuids", "uuids", "services"):
+        v = item.get(k)
+        if isinstance(v, str):
+            v = v.replace("[", "").replace("]", "").split(",")
+        if isinstance(v, (list, tuple)):
+            for u in v:
+                x = _uuid16(u)
+                if x:
+                    out.add(x)
+    for k in ("serviceData", "service_data"):
+        v = item.get(k)
+        if isinstance(v, dict):
+            for u in v.keys():
+                x = _uuid16(u)
+                if x:
+                    out.add(x)
+        elif isinstance(v, list):
+            for e in v:
+                if isinstance(e, dict) and "uuid" in e:
+                    x = _uuid16(e["uuid"])
+                    if x:
+                        out.add(x)
+    return out
+
+
+def _classify(item):
+    mfg = _mfg_entries(item)
+    uuids = _uuid_set(item)
+    for k in _RAW_KEYS:
+        if k in item:
+            data = _to_bytes(item[k])
+            if data:
+                m2, u2 = _parse_ad(data)
+                mfg = mfg + m2
+                uuids = uuids | u2
+                break
+    parsed = bool(mfg or uuids)
+    for cid, body in mfg:
+        if cid == APPLE_CID and body and body[0] in APPLE_POPUP:
+            return APPLE_POPUP[body[0]], True
+        if cid == SAMSUNG_CID:
+            return "samsung", True
+        if cid in XIAOMI_CIDS:
+            return "xiaomi", True
+        if cid in VIVO_CIDS:
+            return "vivo", True
+        if cid in IQOO_CIDS:
+            return "iqoo", True
+    if FAST_PAIR_UUID in uuids:
+        return "fast_pair", True
+    if uuids & XIAOMI_UUIDS:
+        return "xiaomi", True
+    if uuids & VIVO_UUIDS:
+        return "vivo", True
+    if uuids & IQOO_UUIDS:
+        return "iqoo", True
+    return None, parsed
+
+
+def _source(item):
+    for k in _ADDR_KEYS:
+        v = item.get(k)
+        if isinstance(v, str) and v:
+            return v
+    return "h%x" % (hash(json.dumps(item, sort_keys=True, default=str)) & 0xFFFFFFFF)
+
+
+def _as_dict(raw):
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            p = json.loads(raw)
+            return p if isinstance(p, dict) else {"raw": raw}
+        except Exception:
+            return {"raw": raw}
+    return {"raw": str(raw)}
+
+
+PRIV_OK_TTL_S = 60.0    # права есть — перепроверяем раз в минуту
+PRIV_FAIL_TTL_S = 10.0  # прав нет — перепроверяем чаще (рут могут выдать позже)
+_SAFE_VALUE = re.compile(r"^[0-9A-Za-z_.,-]{1,40}$")
+_FLAG_IDS = set(ns + "." + key for ns, key, _desc in SYSTEM_FLAGS)
+
+MAX_EVENTS = 30
+FLOOD_MIN_SOURCES = 30   # различных адресов за окно, чтобы считать это флудом
+FLOOD_DOMINANCE = 0.7    # доля адресов с одной и той же сигнатурой
+FLOOD_HOLD_S = 10.0
+MAX_SHAPES = 4
+MAX_SIGWIN = 2000
+CAPTURE_GAP_S = 2.0      # как часто смотреть, что на экране во время атаки
+CAPTURE_MAX = 5          # сколько раз за одну атаку
+_MAC_LIKE = re.compile(r"^[0-9A-Fa-f:\-]{11,}$")
+_COMPONENT = re.compile(r"([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)/([A-Za-z0-9_.$]+)")
+
+
+def _signature(item):
+    """Только идентификаторы протокола (company ID / 16-bit UUID), без содержимого пакета."""
+    mfg = _mfg_entries(item)
+    uuids = _uuid_set(item)
+    for k in _RAW_KEYS:
+        if k in item:
+            data = _to_bytes(item[k])
+            if data:
+                m2, u2 = _parse_ad(data)
+                mfg = mfg + m2
+                uuids = uuids | u2
+                break
+    if mfg:
+        cid, body = mfg[0]
+        if cid == APPLE_CID and body:
+            return "cid:%04x/%02x" % (cid, body[0])
+        return "cid:%04x" % cid
+    if uuids:
+        return "uuid:" + sorted(uuids)[0]
+    return "none"
+
+
+def _analyze(item):
+    cls, parsed_ok = _classify(item)
+    return cls, parsed_ok, _signature(item)
+
+
+def _has_addr(item):
+    for k in _ADDR_KEYS:
+        v = item.get(k)
+        if isinstance(v, str) and v:
+            return True
+    return False
+
+
+def _shape(item):
+    """Структура пакета: только имена полей и типы/длины, значений нет."""
+    parts = []
+    for k in sorted(item.keys(), key=str):
+        v = item[k]
+        ks = str(k)
+        if len(ks) > 24 or _MAC_LIKE.match(ks):
+            ks = "<ключ>"
+        if isinstance(v, bool):
+            t = "bool"
+        elif isinstance(v, int):
+            t = "int"
+        elif isinstance(v, float):
+            t = "float"
+        elif isinstance(v, str):
+            t = "str(%d)" % len(v)
+        elif isinstance(v, (bytes, bytearray)):
+            t = "bytes(%d)" % len(v)
+        elif isinstance(v, dict):
+            t = "dict[%d]" % len(v)
+        elif isinstance(v, (list, tuple)):
+            t = "list[%d]" % len(v)
+        elif v is None:
+            t = "null"
+        else:
+            t = type(v).__name__
+        parts.append("%s:%s" % (ks, t))
+    return " ".join(parts)[:220]
+
+
+class BleShieldUltimate(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.enabled = False
+        self.scanning = False
+        self._busy = False
+        self._orig = {}
+        self._priv = (False, False)
+        self._priv_at = 0.0
+        self._priv_note = ""
+        self._via = ""
+        self._shell_err = ""
+        self._last_out = ""
+        self._last_readback = ""
+        self.sources = {c: {} for c in CLASSES}
+        self.sigwin = {}
+        self.totals = {c: 0 for c in CLASSES}
+        self.storm_until = {c: 0.0 for c in CLASSES}
+        self.flood_until = 0.0
+        self.flood_sig = ""
+        self.storms = 0
+        self.batches = 0
+        self.last_batch_at = 0.0
+        self.items_seen = 0
+        self.unparsed = 0
+        self.no_addr = 0
+        self.shapes = []
+        self._cap_at = 0.0
+        self._cap_n = 0
+        self._cap_last = ""
+        self._cap_notif_done = False
+        self.events = []
+        self.last_alert = 0.0
+        self.error = ""
+        self.notify = False
+        self._auto_started_scan = False
+        self.vibrate_alert = False
+
+    def on_plugin_load(self):
+        # Автооповещения выключены после обновления, пока пользователь явно не включит их.
+        self.notify = bool(self.get_setting("auto_alerts", False))
+        self.vibrate_alert = bool(self.get_setting("vibrate_alert", False))
+        saved = self.get_setting("orig", None)
+        if isinstance(saved, dict):
+            # значения приходят из сохранённых настроек и потом попадают в shell,
+            # поэтому принимаем только известные ключи и безопасные значения
+            for fid, val in saved.items():
+                if fid not in _FLAG_IDS:
+                    continue
+                if val is None or str(val) == "null":
+                    self._orig[fid] = None
+                elif _SAFE_VALUE.match(str(val)):
+                    self._orig[fid] = str(val)
+        self.add_module(
+            title="BLE Shield Ultimate",
+            description="Защита от BLE-спама (детектор + щит уведомлений)",
+            icon="shield",
+            screen="main",
+            section="BLUETOOTH",
+            order=0,
+        )
+        # Если пользователь ранее включил автооповещения, возобновляем наблюдение.
+        if self.notify:
+            self._start()
+            if self.enabled:
+                self._auto_started_scan = True
+            else:
+                self.notify = False
+                self.set_setting("auto_alerts", False)
+
+    def on_plugin_disable(self):
+        self.notify = False
+        self.set_setting("auto_alerts", False)
+        self._auto_started_scan = False
+        self._stop(refresh=False)
+        # плагин выключен — возвращаем системные настройки, чтобы они не остались изменёнными
+        try:
+            if bool(self.get_setting("defense_active", False)):
+                self._restore_system()
+        except Exception:
+            pass
+
+    def on_plugin_unload(self):
+        self._stop(refresh=False)
+
+    def _save(self, key, value):
+        try:
+            self.set_setting(key, value)
+        except Exception:
+            pass
+
+    def _device(self):
+        try:
+            return self.api.getDevice()
+        except Exception:
+            return None
+
+    def _shizuku_ok(self):
+        d = self._device()
+        if d is None:
+            return False
+        try:
+            return bool(d.shizukuAvailable() and d.shizukuHasPermission())
+        except Exception:
+            return False
+
+    @staticmethod
+    def _unwrap(res):
+        """Обёртки shell возвращают то строку, то dict/JSON {"code":..,"out":..}."""
+        data = res
+        if isinstance(res, str) and res.lstrip().startswith("{"):
+            try:
+                data = json.loads(res)
+            except Exception:
+                data = res
+        if isinstance(data, dict):
+            out = data.get("out", data.get("stdout", data.get("output", "")))
+            code = data.get("code", data.get("exitCode", data.get("exit_code", 0)))
+            return code in (0, "0", None), ("" if out is None else str(out))
+        return True, str(data)
+
+    def _exec_shell(self, cmd):
+        self._via = ""
+        try:
+            d = self._device()
+            if d is not None and hasattr(d, "rootExec"):
+                res = d.rootExec(cmd)
+                if res is not None:
+                    ok, out = self._unwrap(res)
+                    if ok:
+                        self._via = "rootExec"
+                        return ok, out
+                    self._shell_err = "rootExec: команда завершилась с ошибкой"
+                    # При неудаче root пробуем следующие доступные способы shell.
+        except Exception as exc:
+            self._shell_err = "rootExec: " + str(exc)[:60]
+
+        for name in ("suExec", "shellExec", "exec"):
+            try:
+                fn = getattr(self.api, name, None)
+                if callable(fn):
+                    res = fn("su -c " + json.dumps(cmd) if name == "shellExec" else cmd)
+                    if res is not None:
+                        ok, out = self._unwrap(res)
+                        if ok:
+                            self._via = name
+                            return ok, out
+                        self._shell_err = name + ": команда завершилась с ошибкой"
+            except Exception as exc:
+                self._shell_err = name + ": " + str(exc)[:60]
+
+        try:
+            fn = getattr(self.api, "shizukuExec", None)
+            if callable(fn):
+                raw = fn(cmd)
+                if raw:
+                    ok, out = self._unwrap(raw)
+                    if ok:
+                        self._via = "shizukuExec"
+                        return ok, out
+                    self._shell_err = "shizukuExec: команда завершилась с ошибкой"
+        except Exception as exc:
+            self._shell_err = "shizukuExec: " + str(exc)[:60]
+
+        return False, ""
+
+    def _privileges(self, force=False):
+        """(root, shizuku). Результат кэшируется, чтобы не запускать su на каждую
+        перерисовку, но «нет прав» кэшируется ненадолго — рут могут выдать позже."""
+        now = time.time()
+        ttl = PRIV_OK_TTL_S if (self._priv[0] or self._priv[1]) else PRIV_FAIL_TTL_S
+        if force or now - self._priv_at >= ttl:
+            self._shell_err = ""
+            ok, out = self._exec_shell("id")
+            root = bool(ok and "uid=0" in (out or ""))
+            self._priv = (root, self._shizuku_ok())
+            self._priv_at = now
+            head = (out or "").strip().splitlines()[:1]
+            answer = head[0][:70] if head else (self._shell_err or "нет ответа")
+            self._priv_note = "проверка прав (%s): %s" % (self._via or "—", answer)
+        return self._priv
+
+    def _get_flag(self, ns, key):
+        """(known, value): known=False — прочитать не удалось;
+        value=None при known=True — настройка не задана."""
+        ok, out = self._exec_shell("settings get " + ns + " " + key)
+        self._last_out = (out or "").strip()[:60] or self._shell_err or "пусто"
+        lines = [s.strip() for s in (out or "").splitlines() if s.strip()]
+        if not ok or not lines:
+            return False, None
+        v = lines[-1]
+        if v == "null":
+            return True, None
+        if _SAFE_VALUE.match(v):
+            return True, v
+        return False, None
+
+    def _put_flag(self, ns, key, value):
+        self._exec_shell("settings put " + ns + " " + key + " " + str(value))
+        known, now = self._get_flag(ns, key)
+        self._last_readback = ("не задано" if now is None else str(now)) if known else "не прочитано"
+        return known and now == str(value)
+
+    def _del_flag(self, ns, key):
+        self._exec_shell("settings delete " + ns + " " + key)
+        known, now = self._get_flag(ns, key)
+        return known and now is None
+
+    def _apply_system_defense(self):
+        root, shizuku = self._privileges(force=True)
+        if not root and not shizuku:
+            return False, "нет прав Root / Shizuku — " + self._priv_note
+
+        # 1. читаем исходные значения; пока не прочитали все — ничего не меняем
+        pending = {}
+        for ns, key, desc in SYSTEM_FLAGS:
+            known, val = self._get_flag(ns, key)
+            if not known:
+                return False, "не удалось прочитать «%s» (ответ: %s)" % (desc, self._last_out)
+            pending[ns + "." + key] = val
+        for fid, val in pending.items():
+            if fid not in self._orig:  # не затираем настоящий оригинал
+                self._orig[fid] = val
+        self._save("orig", self._orig)
+
+        # 2. применяем и проверяем чтением
+        failed = []
+        for ns, key, desc in SYSTEM_FLAGS:
+            if not self._put_flag(ns, key, 0):
+                failed.append("%s (после записи: %s)" % (desc, self._last_readback))
+        if failed:
+            self._restore_system()  # всё или ничего
+            return False, "система не приняла запись: " + "; ".join(failed)
+
+        self._save("defense_active", True)
+        return True, ""
+
+    def _restore_system(self):
+        failed = []
+        for fid, val in list(self._orig.items()):
+            if fid not in _FLAG_IDS:
+                del self._orig[fid]
+                continue
+            ns, key = fid.split(".", 1)
+            ok = self._del_flag(ns, key) if val is None else self._put_flag(ns, key, val)
+            if ok:
+                del self._orig[fid]
+            else:
+                failed.append(fid)
+        self._save("orig", self._orig)
+        if failed:
+            return False
+        self._save("defense_active", False)
+        return True
+
+    def toggle_system_defense(self):
+        if self._busy:
+            return
+        self._busy = True
+        try:
+            if bool(self.get_setting("defense_active", False)):
+                if self._restore_system():
+                    self._log("Системный щит выключен, настройки возвращены")
+                else:
+                    self._log("Не удалось вернуть настройки — повторите")
+                    self.toast("Не удалось вернуть настройки")
+            else:
+                ok, why = self._apply_system_defense()
+                if ok:
+                    self._log("Системный щит включён")
+                else:
+                    self._log("Щит не включён: " + why)
+                    self.toast("Щит не включён: " + why)
+            self.refresh()
+        finally:
+            self._busy = False
+
+    def set_enabled(self, value):
+        if value:
+            self._start()
+        else:
+            self._stop()
+            self._log("Сканер эфира остановлен")
+        self.refresh()
+
+    def toggle_auto_alerts(self):
+        """Одной кнопкой включает/выключает наблюдение и автооповещения."""
+        if self.notify:
+            self.notify = False
+            self.set_setting("auto_alerts", False)
+            if self._auto_started_scan:
+                self._stop(refresh=False)
+                self._auto_started_scan = False
+            self._log("Автооповещения выключены")
+            self.toast("Автооповещения выключены")
+            self.refresh()
+            return
+
+        # Если сканер уже был включён отдельно, не будем считать его своим.
+        self._auto_started_scan = False
+        if not self.enabled:
+            self._start()
+            if not self.enabled:
+                self.toast("Автооповещения не включены: сканер не запустился")
+                self.refresh()
+                return
+            self._auto_started_scan = True
+
+        self.notify = True
+        self.set_setting("auto_alerts", True)
+        self._log("Автооповещения включены; уведомления будут приходить при подозрительных событиях")
+        problems = self._send_alert(7305, "Автооповещения включены. Проверочное уведомление.")
+        if problems:
+            self._log("Проверочное уведомление: ошибка — " + "; ".join(problems))
+            self.toast("Режим включён, но уведомление не подтверждено: проверьте разрешение уведомлений")
+        else:
+            self.toast("Автооповещения включены")
+        self.refresh()
+
+    def set_vibrate_alert(self, value):
+        self.vibrate_alert = bool(value)
+        self.set_setting("vibrate_alert", self.vibrate_alert)
+        self.refresh()
+
+    def _start(self):
+        try:
+            ok = self.api.bleStartScan(SCAN_ID, self.on_ble_batch, 350, 128)
+        except Exception as exc:
+            ok = False
+            self.error = "Ошибка запуска: " + str(exc)[:140]
+        if ok is False:
+            self.enabled = False
+            self.scanning = False
+            if not self.error:
+                self.error = "Не удалось запустить BLE-сканирование"
+            self._log(self.error)
+            self.toast(self.error)
+            return
+        self.enabled = True
+        self.scanning = True
+        self.error = ""
+        self._log("Сканер эфира запущен")
+
+    def _stop(self, refresh=True):
+        try:
+            self.api.bleStopScan(SCAN_ID)
+        except Exception:
+            pass
+        self.enabled = False
+        self.scanning = False
+        self.sources = {c: {} for c in CLASSES}
+        self.sigwin = {}
+        self.storm_until = {c: 0.0 for c in CLASSES}
+        self.flood_until = 0.0
+        if refresh:
+            self.refresh()
+
+    def reset_stats(self):
+        self.totals = {c: 0 for c in CLASSES}
+        self.storms = 0
+        self.batches = 0
+        self.last_batch_at = 0.0
+        self.items_seen = 0
+        self.unparsed = 0
+        self.no_addr = 0
+        self.shapes = []
+        self.events = []
+        self.refresh()
+
+    def open_bt_settings(self):
+        try:
+            self.api.getAndroid().openSettings("android.settings.BLUETOOTH_SETTINGS")
+        except Exception:
+            self.toast("Не удалось открыть настройки Bluetooth")
+
+    def _note_shape(self, item):
+        if len(self.shapes) < MAX_SHAPES:
+            s = _shape(item)
+            if s and s not in self.shapes:
+                self.shapes.append(s)
+
+    def on_ble_batch(self, payload_json):
+        # Содержимое пакетов живёт только внутри этого вызова: ни в полях плагина,
+        # ни в журнале, ни в интерфейсе оно не сохраняется. Остаются счётчики,
+        # идентификаторы протокола (company ID / UUID) и структура полей.
+        if not self.scanning:
+            return
+        try:
+            parsed = json.loads(str(payload_json))
+        except Exception:
+            parsed = payload_json
+        if isinstance(parsed, dict):
+            items = parsed.get("devices", parsed.get("results", [parsed]))
+        else:
+            items = parsed
+        if not isinstance(items, list):
+            items = [items]
+
+        now = time.time()
+        self.batches += 1
+        self.last_batch_at = now
+        cutoff = now - WINDOW_S
+        for c in CLASSES:
+            d = self.sources[c]
+            for k in [k for k, t in d.items() if t < cutoff]:
+                del d[k]
+        for k in [k for k, v in self.sigwin.items() if v[0] < cutoff]:
+            del self.sigwin[k]
+
+        for raw in items:
+            item = _as_dict(raw)
+            self.items_seen += 1
+            cls, parsed_ok, sig = _analyze(item)
+            if not parsed_ok:
+                self.unparsed += 1
+            self._note_shape(item)
+            src = _source(item)
+            if _has_addr(item):
+                if len(self.sigwin) >= MAX_SIGWIN and src not in self.sigwin:
+                    self.sigwin.clear()
+                self.sigwin[src] = (now, sig)
+            else:
+                self.no_addr += 1  # без адреса «источники» посчитать нельзя
+            if cls is None:
+                continue
+            d = self.sources[cls]
+            if src not in d:
+                self.totals[cls] += 1
+                if len(d) >= MAX_TRACKED:
+                    d.clear()
+            d[src] = now
+
+        for c, (label, threshold) in CLASSES.items():
+            n = len(self.sources[c])
+            if n > threshold:
+                was_active = self.storm_until[c] > now
+                self.storm_until[c] = now + STORM_HOLD_S
+                if not was_active:
+                    self.storms += 1
+                    self._alert(c, label, n, now)
+
+        self._check_flood(now)
+
+        if self.flood_until > now or any(u > now for u in self.storm_until.values()):
+            self._capture_screen(now)
+        self.refresh()
+
+    def _check_flood(self, now):
+        """Универсальный детектор: много разных адресов за окно и почти все с одной
+        сигнатурой. Работает и для спама, которого нет в списке CLASSES."""
+        n = len(self.sigwin)
+        if n < FLOOD_MIN_SOURCES:
+            return
+        counts = {}
+        for _t, sig in self.sigwin.values():
+            if sig != "none":
+                counts[sig] = counts.get(sig, 0) + 1
+        if not counts:
+            return
+        sig, c = max(counts.items(), key=lambda kv: kv[1])
+        if c < FLOOD_DOMINANCE * n:
+            return
+        was_active = self.flood_until > now
+        self.flood_until = now + FLOOD_HOLD_S
+        self.flood_sig = sig
+        if not was_active:
+            self.storms += 1
+            self._alert("flood", "Массовый флуд, сигнатура " + sig, c, now)
+
+    def _alert(self, cls, label, n, now):
+        msg = "Подозрительная BLE-активность: %s, %d источников за %d с" % (label, n, int(WINDOW_S))
+        self._log(msg)
+        self._cap_n = 0
+        self._cap_notif_done = False
+        self._cap_last = ""
+        if self.notify and now - self.last_alert >= ALERT_COOLDOWN_S:
+            self.last_alert = now
+            problems = self._send_alert(7304, msg)
+            if problems:
+                self._log("Оповещение не сработало: " + "; ".join(problems))
+
+    def _send_alert(self, tid, msg):
+        """Возвращает список проблем (пустой — всё отправлено без ошибок)."""
+        try:
+            a = self.api.getAndroid()
+        except Exception as exc:
+            return ["getAndroid: " + str(exc)[:60]]
+        problems = []
+        try:
+            a.notifyShow(tid, "BLE Shield v6.6", msg)
+        except Exception as exc:
+            problems.append("notifyShow: " + str(exc)[:60])
+        if self.vibrate_alert:
+            try:
+                a.vibrate(300)
+            except Exception as exc:
+                problems.append("vibrate: " + str(exc)[:60])
+        return problems
+
+    def test_alert(self):
+        problems = self._send_alert(7305, "Проверка оповещения")
+        if problems:
+            self._log("Проверка оповещения: ошибка — " + "; ".join(problems))
+            self.toast("Оповещение не сработало: " + "; ".join(problems))
+        else:
+            self._log("Проверка оповещения: отправлено без ошибок")
+            self.toast("Оповещение отправлено")
+        self.refresh()
+
+    def _focus_components(self):
+        res = []
+        for cmd in ("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
+                    "dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity'"):
+            ok, out = self._exec_shell(cmd)
+            for pkg, cls in _COMPONENT.findall(out or ""):
+                comp = pkg + "/" + cls
+                if comp not in res:
+                    res.append(comp)
+            if res:
+                break
+        return res[:3]
+
+    def _notification_packages(self):
+        ok, out = self._exec_shell(
+            "dumpsys notification | grep -o 'pkg=[A-Za-z0-9_.]*' | sort | uniq -c | sort -rn | head -4")
+        res = ["%s×%s" % (pkg, cnt) for cnt, pkg in re.findall(r"(\d+)\s+pkg=([A-Za-z0-9_.]+)", out or "")]
+        return ", ".join(res)
+
+    def _capture_screen(self, now):
+        """Во время атаки узнаём, КАКОЕ приложение показывает окно: в журнал пишутся
+        только имена пакетов, не содержимое окон и уведомлений."""
+        if now - self._cap_at < CAPTURE_GAP_S or self._cap_n >= CAPTURE_MAX:
+            return
+        try:
+            root, shizuku = self._privileges()
+            if not root and not shizuku:
+                return
+            self._cap_at = now
+            self._cap_n += 1
+            found = self._focus_components()
+            key = ", ".join(found)
+            if found and key != self._cap_last:
+                self._cap_last = key
+                self._log("На экране: " + key)
+            elif not found and self._cap_n == 1:
+                self._log("На экране: окно определить не удалось")
+            if not self._cap_notif_done:
+                self._cap_notif_done = True
+                pk = self._notification_packages()
+                if pk:
+                    self._log("Уведомления сейчас: " + pk)
+        except Exception:
+            pass
+
+    def _log(self, text):
+        self.events.insert(0, time.strftime("%H:%M:%S") + "  " + text)
+        del self.events[MAX_EVENTS:]
+
+    def _status(self):
+        defense_active = bool(self.get_setting("defense_active", False))
+        if not self.enabled:
+            if defense_active:
+                return "ЩИТ ВКЛЮЧЁН; СКАНЕР ВЫКЛЮЧЕН — АТАКИ НЕ ПРОВЕРЯЮТСЯ", "error"
+            return "ВЫКЛ", "muted"
+        if self.batches == 0:
+            return "СКАНЕР ВКЛЮЧЁН, ДАННЫХ НЕТ — АТАКИ НЕ ПОДТВЕРЖДЕНЫ", "error"
+        now = time.time()
+        active_attacks = [CLASSES[c][0] for c, u in self.storm_until.items() if u > now]
+        if self.flood_until > now:
+            active_attacks.append("флуд " + self.flood_sig)
+        if active_attacks:
+            return "АТАКА: " + "; ".join(active_attacks), "error"
+        parts = []
+        if self.enabled:
+            parts.append("сканер включён")
+        if defense_active:
+            parts.append("щит включён")
+        return "Явных признаков не обнаружено (" + ", ".join(parts) + "); это не гарантия отсутствия атаки", "muted"
+
+    def _scanner_line(self, now):
+        if not self.enabled:
+            return "Сканер выключен", "muted"
+        if self.batches == 0:
+            return ("Сканер включён, но данные ни разу не приходили. Проверьте для Dolphy: разрешение "
+                    "«Устройства поблизости», геолокацию, батарею «Без ограничений», автозапуск"), "error"
+        ago = int(now - self.last_batch_at)
+        if ago > 10:
+            return "Сканер: данные перестали приходить %d с назад (возможно, система усыпила приложение)" % ago, "error"
+        return "Сканер: данные поступают (порций: %d, последняя %d с назад)" % (self.batches, ago), "muted"
+
+    def screen_main(self, ui, api, state):
+        status, color = self._status()
+        now = time.time()
+        root_ok, shizuku_ok = self._privileges()
+        defense_active = bool(self.get_setting("defense_active", False))
+        scan_text, scan_color = self._scanner_line(now)
+
+        stat_rows = []
+        for c, (label, threshold) in CLASSES.items():
+            n = len([1 for t in self.sources[c].values() if now - t <= WINDOW_S])
+            if n or self.totals[c]:
+                mark = "  [АТАКА]" if self.storm_until[c] > now else ""
+                stat_rows.append(ui.text(
+                    "%s: сейчас %d (порог %d), всего %d%s" % (label, n, threshold, self.totals[c], mark),
+                    "bodySmall", "error" if mark else None))
+        if not stat_rows:
+            stat_rows = [ui.text("Сигнатур спама не зафиксировано.", "bodySmall", "muted")]
+        if self.flood_sig:
+            stat_rows.append(ui.text(
+                "Последний универсальный флуд: %s%s" % (self.flood_sig, "  [АТАКА]" if self.flood_until > now else ""),
+                "bodySmall", "error" if self.flood_until > now else None))
+        stat_rows.append(ui.text(
+            "Пакетов обработано: %d, не разобрано: %d, без адреса: %d" % (self.items_seen, self.unparsed, self.no_addr),
+            "bodySmall", "muted"))
+
+        event_rows = [ui.text(e, "bodySmall") for e in self.events[:MAX_EVENTS]] or \
+                     [ui.text("Событий нет.", "bodySmall", "muted")]
+        shape_rows = [ui.text(s, "bodySmall") for s in self.shapes] or \
+                     [ui.text("Пакетов ещё не было.", "bodySmall", "muted")]
+
+        privilege_text = "Доступен Root" if root_ok else ("Доступен Shizuku" if shizuku_ok else "Нет привилегий")
+
+        children = [
+            ui.card([
+                ui.text("BLE Shield Ultimate v6.7", "titleLarge"),
+                ui.text(status, "bodyLarge", color),
+                ui.text(scan_text, "bodySmall", scan_color),
+                ui.switch(
+                    checked=self.enabled,
+                    on_change=self.set_enabled,
+                    title="Сканер эфира (Детектор)",
+                    subtitle="Только пассивное сканирование: этот плагин не передаёт BLE-рекламу и не отправляет спам-пакеты",
+                ),
+            ]),
+            ui.card([
+                ui.text("Автоматические оповещения", "titleMedium"),
+                ui.text(
+                    "Включение запускает сканер, отправляет одно проверочное уведомление и затем "
+                    "автоматически оповещает о подозрительных событиях. Повторные сигналы ограничены "
+                    "защитой от спама; для остановки нажмите эту же кнопку ещё раз.",
+                    "bodySmall", "muted"),
+                ui.button(
+                    "Выключить автооповещения" if self.notify else "Включить автооповещения",
+                    self.toggle_auto_alerts, "filled" if not self.notify else "outlined", True, True),
+                ui.switch(
+                    checked=self.vibrate_alert,
+                    on_change=self.set_vibrate_alert,
+                    title="Вибрация",
+                    subtitle="Дополнительная вибрация при оповещении; выключена по умолчанию.",
+                ),
+            ]),
+            ui.card([
+                ui.text("Системный щит", "titleMedium"),
+                ui.text("Привилегии: " + privilege_text, "bodySmall"),
+                ui.text(self._priv_note or "Проверка прав ещё не выполнялась", "bodySmall", "muted"),
+                ui.text("Меняет только системный флаг heads-up. На MIUI/HyperOS это не гарантирует скрытие "
+                        "системных BLE-окон сопряжения: они могут быть не уведомлениями. Щит не блокирует "
+                        "радиопередачи и не останавливает чужие BLE-устройства. Проверяйте строку «На экране» "
+                        "в журнале; если окно системное, отключите предложения/быстрое сопряжение в настройках "
+                        "Bluetooth устройства.",
+                        "bodySmall", "muted"),
+                # кнопка не блокируется по кэшу прав: нажатие само перепроверяет рут
+                ui.bounce_button(
+                    "Включить системный щит" if not defense_active else "Отключить системный щит",
+                    on_click=lambda: self.toggle_system_defense(),
+                    enabled=not self._busy
+                ),
+            ]),
+            ui.card([ui.text("Источники спама (за %d с)" % int(WINDOW_S), "titleSmall")] + stat_rows + [
+                ui.button("Сбросить статистику", self.reset_stats, "outlined", True, True),
+            ]),
+            ui.card([ui.text("Журнал событий", "titleSmall")] + event_rows),
+            ui.card([ui.text("Формат пакетов (только имена полей и типы, без данных)", "titleSmall")] + shape_rows),
+            ui.card([
+                ui.text("Системные настройки", "titleSmall"),
+                ui.text("Откройте настройки Bluetooth для ручного контроля.", "bodySmall"),
+                ui.button("Открыть настройки", self.open_bt_settings, "outlined", True, True),
+            ]),
+        ]
+        return ui.scaffold(
+            title="BLE Shield Ultimate",
+            content=ui.lazy_column(children, padding=16, spacing=12, fill_max_size=True),
+        )

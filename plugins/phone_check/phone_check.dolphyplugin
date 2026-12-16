@@ -1,0 +1,335 @@
+__id__ = "phone_check"
+__name__ = "Проверка телефона"
+__version__ = "1.0.0"
+__author__ = ""
+__description__ = "Проверка датчиков, батареи, связи, звука и вибрации. Только чтение и безопасные тесты."
+__icon__ = "phone_android"
+
+import json
+import time
+
+TITLE = "Проверка телефона"
+RESULTS_KEY = "last_results"
+TIME_KEY = "last_run_at"
+MAX_ROWS = 60
+MAX_TEXT = 160
+MAX_SENSORS = 64
+TEST_COOLDOWN = 1.0
+
+# Коды датчиков из документации Dolphy
+SENSOR_TYPES = (
+    (1, "Акселерометр"),
+    (4, "Гироскоп"),
+    (2, "Магнитометр"),
+    (6, "Барометр"),
+    (5, "Освещённость"),
+    (8, "Приближение"),
+)
+
+# статус -> (значок, цвет)
+STATUS_VIEW = {
+    "ok": ("✓", "success"),
+    "fail": ("✗", "error"),
+    "na": ("–", "muted"),
+    "unknown": ("?", "warning"),
+}
+
+
+def _short(value, limit=MAX_TEXT):
+    text = "" if value is None else str(value)
+    if len(text) > limit:
+        return text[:limit] + "…"
+    return text
+
+
+def _row(title, status, detail=""):
+    return [title, status, _short(detail)]
+
+
+def _call(obj, name, *args):
+    # Любая ошибка или отсутствующий метод дают None, а не падение экрана.
+    try:
+        return getattr(obj, name)(*args)
+    except Exception:
+        return None
+
+
+def _parse_json(raw):
+    if raw is None:
+        return None
+    if isinstance(raw, (list, dict)):
+        return raw
+    try:
+        return json.loads(str(raw))
+    except Exception:
+        return None
+
+
+def _as_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in ("true", "1", "yes", "on"):
+            return True
+        if word in ("false", "0", "no", "off"):
+            return False
+    return None
+
+
+def _yes_row(title, value, yes_text, no_text):
+    flag = _as_bool(value)
+    if flag is None:
+        return _row(title, "unknown", "нет данных")
+    return _row(title, "ok" if flag else "fail", yes_text if flag else no_text)
+
+
+def _on_row(title, value):
+    # Выключенный модуль — не ошибка, поэтому статус "na", а не "fail".
+    flag = _as_bool(value)
+    if flag is None:
+        return _row(title, "unknown", "нет данных")
+    return _row(title, "ok" if flag else "na", "да" if flag else "нет")
+
+
+def _group(title, fn):
+    try:
+        return fn()
+    except Exception as e:
+        return [_row(title, "unknown", "ошибка: " + _short(e, 80))]
+
+
+def _device_rows(device):
+    raw = _call(device, "deviceInfoJson")
+    info = _parse_json(raw)
+    if isinstance(info, dict):
+        brand = info.get("brand") or info.get("manufacturer") or ""
+        model = info.get("model") or info.get("name") or ""
+        text = (str(brand) + " " + str(model)).strip()
+        if text:
+            return [_row("Модель", "ok", text)]
+        return [_row("Модель", "unknown", "не указана")]
+    if raw is None:
+        return [_row("Модель", "unknown", "нет данных")]
+    return [_row("Модель", "unknown", raw)]
+
+
+def _battery_rows(android):
+    raw = _call(android, "batteryJson")
+    data = _parse_json(raw)
+    if not isinstance(data, dict):
+        if raw is None:
+            return [_row("Батарея", "unknown", "нет данных")]
+        return [_row("Батарея", "unknown", raw)]
+    rows = []
+    level = data.get("level")
+    if level is None:
+        level = data.get("percent")
+    if level is None:
+        rows.append(_row("Заряд", "unknown", "нет данных"))
+    else:
+        try:
+            value = float(level)
+            if 0 < value <= 1:
+                value *= 100
+            text = str(int(round(value))) + "%"
+        except (TypeError, ValueError):
+            text = _short(level, 20)
+        rows.append(_row("Заряд", "ok", text))
+    status = data.get("status")
+    if status is not None:
+        rows.append(_row("Состояние батареи", "ok", status))
+    return rows
+
+
+def _sensor_rows(android):
+    data = _parse_json(_call(android, "sensorsListJson"))
+    if isinstance(data, dict):
+        data = data.get("sensors")
+    if not isinstance(data, list):
+        return [_row("Датчики", "unknown", "список не получен")]
+    found = set()
+    total = 0
+    for item in data[:MAX_SENSORS]:
+        if not isinstance(item, dict):
+            continue
+        total += 1
+        try:
+            found.add(int(item.get("type")))
+        except (TypeError, ValueError):
+            pass
+    rows = [_row("Датчиков в системе", "ok" if total else "fail", total)]
+    for code, title in SENSOR_TYPES:
+        if code in found:
+            rows.append(_row(title, "ok", "есть"))
+        else:
+            rows.append(_row(title, "na", "нет в списке"))
+    return rows
+
+
+def _hardware_rows(android, device):
+    return [
+        _yes_row("Камера", _call(android, "hasCamera"), "есть", "нет"),
+        _yes_row("Вибромотор", _call(android, "hasFeature", "android.hardware.vibrator"), "есть", "нет"),
+        _yes_row("NFC", _call(device, "nfcIsAvailable"), "есть", "нет"),
+        _on_row("NFC включён", _call(device, "nfcIsEnabled")),
+        _yes_row("Bluetooth LE", _call(device, "btLeScannerAvailable"), "есть", "нет"),
+        _on_row("Bluetooth включён", _call(device, "btIsEnabled")),
+        _on_row("Wi-Fi включён", _call(device, "wifiIsEnabled")),
+        _on_row("Геолокация включена", _call(android, "locationIsEnabled")),
+    ]
+
+
+class PhoneCheckPlugin(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self._ready = False
+        self._running = False
+        self._last_test_at = 0.0
+
+    def on_plugin_load(self):
+        try:
+            self.add_module(
+                title=TITLE,
+                description="Датчики, батарея, связь, звук и вибрация",
+                icon="phone_android",
+                screen="main",
+                section="OTHER",
+                order=0,
+            )
+        except Exception as e:
+            self._toast("Загрузка модуля: " + _short(e, 80))
+        self._ready = True
+
+    def on_plugin_unload(self):
+        # Датчики здесь не запускаются постоянно, поэтому останавливать нечего.
+        self._ready = False
+        self._running = False
+
+    def screen_main(self, ui, api, state):
+        try:
+            if not self._ready:
+                return ui.scaffold(
+                    title=TITLE,
+                    show_back=False,
+                    content=ui.text("Загрузка…", style="bodyLarge", color="muted"),
+                )
+            stamp = self._stored(TIME_KEY, "")
+            header = ("Проверено: " + str(stamp)) if stamp else "Ещё не проверялось"
+            items = [
+                ui.text(header, style="labelLarge", color="muted"),
+                ui.button(
+                    "Проверить всё",
+                    on_click=self.run_checks,
+                    enabled=not self._running,
+                    fill_max_width=True,
+                ),
+            ]
+            for title, status, detail in self._saved_rows():
+                mark, color = STATUS_VIEW.get(status, ("?", "muted"))
+                items.append(ui.text(mark + " " + title + ": " + detail,
+                                     style="bodyMedium", color=color))
+            items.append(ui.button("Тест вибрации", on_click=self.test_vibration,
+                                   style="outlined", fill_max_width=True))
+            items.append(ui.button("Тест звука", on_click=self.test_sound,
+                                   style="outlined", fill_max_width=True))
+            return ui.scaffold(
+                title=TITLE,
+                show_back=False,
+                content=ui.lazy_column(children=items, padding=16, spacing=8),
+            )
+        except Exception as e:
+            return ui.scaffold(
+                title="Ошибка",
+                content=ui.text(_short(e, 200), style="bodyMedium"),
+            )
+
+    def run_checks(self):
+        if not self._ready or self._running:
+            return
+        self._running = True
+        try:
+            android = self._android()
+            device = self._device()
+            rows = []
+            rows += _group("Устройство", lambda: _device_rows(device))
+            rows += _group("Батарея", lambda: _battery_rows(android))
+            rows += _group("Датчики", lambda: _sensor_rows(android))
+            rows += _group("Связь и железо", lambda: _hardware_rows(android, device))
+            # Сохраняем сразу: если Android убьёт процесс, результат останется.
+            self.set_setting(RESULTS_KEY, rows[:MAX_ROWS])
+            self.set_setting(TIME_KEY, time.strftime("%d.%m %H:%M", time.localtime()))
+        except Exception as e:
+            self._toast("Ошибка проверки: " + _short(e, 80))
+        finally:
+            self._running = False
+        self._refresh()
+
+    def test_vibration(self):
+        if not self._can_test():
+            return
+        try:
+            self.api.getAndroid().vibrate(200)
+            self._toast("Вибрация отправлена")
+        except Exception as e:
+            self._toast("Вибрация не сработала: " + _short(e, 80))
+
+    def test_sound(self):
+        if not self._can_test():
+            return
+        try:
+            self.api.getAndroid().audioTone(1000, 300)
+            self._toast("Звук отправлен")
+        except Exception as e:
+            self._toast("Звук не сработал: " + _short(e, 80))
+
+    def _can_test(self):
+        # Защита от частых нажатий: тест не чаще раза в TEST_COOLDOWN секунд.
+        now = time.time()
+        if now - self._last_test_at < TEST_COOLDOWN:
+            return False
+        self._last_test_at = now
+        return True
+
+    def _android(self):
+        try:
+            return self.api.getAndroid()
+        except Exception:
+            return None
+
+    def _device(self):
+        try:
+            return self.api.getDevice()
+        except Exception:
+            return None
+
+    def _stored(self, key, default):
+        try:
+            value = self.get_setting(key, default)
+        except Exception:
+            return default
+        return default if value is None else value
+
+    def _saved_rows(self):
+        data = self._stored(RESULTS_KEY, [])
+        if not isinstance(data, list):
+            return []
+        rows = []
+        for item in data[:MAX_ROWS]:
+            if isinstance(item, list) and len(item) == 3:
+                rows.append([str(item[0]), str(item[1]), _short(item[2])])
+        return rows
+
+    def _toast(self, text):
+        try:
+            self.toast(text)
+        except Exception:
+            pass
+
+    def _refresh(self):
+        try:
+            self.refresh()
+        except Exception:
+            pass

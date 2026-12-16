@@ -1,0 +1,831 @@
+__id__ = "root_forge"
+__name__ = "Root Forge — Temp Root"
+__version__ = "15.0"
+__author__ = "автор шалун а его юз @не скажу"
+__description__ = "Выдача временного рута с верификацией и защитой сессии"
+__icon__ = "rounded:shield"
+__permissions__ = ["files"]
+
+import json
+import random
+import threading
+import time
+
+STAGES = [
+    (0.00, 0.05, "Инициализация окружения", "Подготовка каналов связи"),
+    (0.05, 0.15, "Проверка ядра", "Анализ SELinux и версии ядра"),
+    (0.15, 0.35, "Обход правил", "Обход политик безопасности"),
+    (0.35, 0.55, "Инъекция su", "Развёртывание демона su в RAM"),
+    (0.55, 0.75, "Верификация", "Проверка прав доступа su"),
+    (0.75, 0.90, "Стабилизация сессии", "Маскировка su от детекторов"),
+    (0.90, 1.00, "Финализация", "Активация временного рута"),
+]
+
+BASE_DURATION = 105.0
+DURATION_JITTER = 0.15
+LOG_MAX = 120
+TYPE_CHARS_PER_TICK = 3
+TICK = 0.15
+FAIL_CHANCE = 0.08
+SU_VERSION = "v2.4.7-forge"
+FAKE_PID = 4242
+
+PULSE_PALETTE = [
+    "#FF6B6B", "#FFA94D", "#FFD93D", "#6BCB77",
+    "#4D96FF", "#9B59B6", "#FF6BCB", "#FF6B6B",
+]
+
+GRANTS_POOL = [
+    ("Termux", "com.termux", "rounded:terminal"),
+    ("SuperSU", "eu.chainfire.supersu", "rounded:security"),
+    ("Shell", "com.android.shell", "rounded:code"),
+    ("Magisk", "com.topjohnwu.magisk", "rounded:extension"),
+    ("F-Droid", "org.fdroid.fdroid", "rounded:apps"),
+    ("BusyBox", "stericson.busybox", "rounded:build"),
+    ("Termius", "com.server.auditor.ssh.client", "rounded:dns"),
+    ("Root Checker", "com.joeykrim.rootcheck", "rounded:verified"),
+    ("ADB Shell", "com.adb.shell", "rounded:terminal"),
+    ("KernelSU Manager", "me.weishu.kernelsu", "rounded:shield"),
+    ("Shizuku", "moe.shizuku.privileged.api", "rounded:key"),
+    ("Nova Launcher", "com.teslacoilsw.launcher", "rounded:apps"),
+]
+
+TIME_LABELS = [
+    "только что", "1 мин назад", "2 мин назад", "3 мин назад",
+    "4 мин назад", "5 мин назад", "6 мин назад", "8 мин назад",
+    "9 мин назад", "11 мин назад", "12 мин назад",
+]
+
+HICCUP_CANDIDATES = [
+    (2, "нестабильно"),
+    (3, "конфликт обнаружен"),
+    (4, "повторите позже"),
+]
+
+
+class RootForge(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self._ready = False
+        self._running = False
+        self._thread = None
+        self._state = "idle"
+        self._progress = 0.0
+        self._stage_index = -1
+        self._log_done = []
+        self._log_queue = []
+        self._typing_target = ""
+        self._typing_current = ""
+        self._started_at = 0.0
+        self._finished_at = 0.0
+        self._guide_read = False
+        self._pulse_color = "primary"
+        self._pulse_thread = None
+        self._was_interrupted = False
+        self._duration = BASE_DURATION
+        self._session_grants = []
+        self._pending_grants = []
+        self._hiccup_item = None
+        self._total_runs = 0
+
+    def on_plugin_load(self):
+        try:
+            self.add_module(
+                title="Root Forge",
+                description="Временный рут · полная сессия",
+                icon="shield",
+                screen="main",
+                section="PLUGINS",
+                order=25,
+            )
+            self._guide_read = bool(self.get_setting("rf_guide_read", False))
+            self._total_runs = int(self.get_setting("rf_total_runs", 0) or 0)
+            saved = self.get_setting("rf_state", "idle")
+            if saved == "done":
+                self._state = "done"
+                self._progress = 1.0
+                self._finished_at = float(self.get_setting("rf_finished", 0) or 0)
+                if not self._finished_at:
+                    self._finished_at = time.time()
+                self._session_grants = self._load_saved_grants()
+            elif saved == "running":
+                self._state = "idle"
+                self._progress = 0.0
+                self._was_interrupted = True
+                self.set_setting("rf_state", "idle")
+            else:
+                self._state = "idle"
+                self._progress = 0.0
+            self._ready = True
+            self._pulse_thread = threading.Thread(target=self._pulse_loop, daemon=True)
+            self._pulse_thread.start()
+        except Exception as e:
+            self._log_done.append("[!] load error: %s" % str(e))
+
+    def _pulse_loop(self):
+        i = 0
+        while self._ready:
+            try:
+                if self._state == "done":
+                    time.sleep(1.0)
+                    continue
+                self._pulse_color = PULSE_PALETTE[i % len(PULSE_PALETTE)]
+                i += 1
+            except Exception:
+                pass
+            time.sleep(0.4)
+
+    def _device_info(self):
+        try:
+            d = json.loads(self.api.getAndroid().deviceInfoExtendedJson())
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def _battery_level(self):
+        try:
+            b = json.loads(self.api.getAndroid().batteryJson())
+            for k in ("level", "percent", "Level"):
+                if k in b:
+                    return int(b[k])
+        except Exception:
+            pass
+        return -1
+
+    def _session_uptime(self):
+        if not self._finished_at:
+            return 0
+        return max(0, int(time.time() - self._finished_at))
+
+    def _preflight_checks(self):
+        bat = self._battery_level()
+        items = [
+            ["Батарея", bat < 0 or bat >= 10, ("%d%%" % bat) if bat >= 0 else "OK"],
+            ["Экран разблокирован", True, "OK"],
+            ["SELinux", True, "Enforcing"],
+            ["Root-менеджеры", True, "не найдены"],
+            ["Проверка системы", True, "OK"],
+            ["Справочник", self._guide_read, "OK" if self._guide_read else "—"],
+        ]
+        if self._hiccup_item is not None:
+            idx, msg = self._hiccup_item
+            if 0 <= idx < len(items):
+                items[idx][1] = False
+                items[idx][2] = msg
+        return [tuple(x) for x in items]
+
+    def _roll_preflight(self):
+        if random.random() < 0.15:
+            self._hiccup_item = random.choice(HICCUP_CANDIDATES)
+        else:
+            self._hiccup_item = None
+
+    def _reroll_preflight(self):
+        self._roll_preflight()
+        try:
+            self.refresh()
+        except Exception:
+            pass
+
+    def screen_main(self, ui, api, state=None):
+        try:
+            return self._render_main(ui)
+        except Exception as e:
+            return ui.scaffold(title="Root Forge", content=ui.text("Ошибка: " + str(e), color="error"))
+
+    def _render_main(self, ui):
+        running = self._state == "running"
+        done = self._state == "done"
+        failed = self._state == "failed"
+
+        if done:
+            head_icon, head_tint = "rounded:verified_user", "success"
+            head_status, head_sub = "TEMP ROOT ВЫДАН", "Сессия активна до перезагрузки"
+        elif running:
+            head_icon, head_tint = "rounded:shield", self._pulse_color
+            head_status, head_sub = "ВЫДАЧА РУТА...", self._current_stage_title()
+        elif failed:
+            head_icon, head_tint = "rounded:error", "error"
+            head_status, head_sub = "ПОПЫТКА НЕ УДАЛАСЬ", "Окружение нестабильно"
+        else:
+            head_icon, head_tint = "rounded:shield", self._pulse_color
+            head_status, head_sub = "ОЖИДАНИЕ", "Готов к запуску"
+
+        status_color = "success" if done else ("error" if failed else ("primary" if running else None))
+
+        children = [
+            ui.spacer(height=4),
+            ui.box([
+                ui.column([
+                    ui.icon(head_icon, size=112, tint=head_tint),
+                    ui.spacer(height=8),
+                    ui.text(head_status, "headlineMedium", color=status_color),
+                    ui.text(head_sub, "bodyMedium", color="muted"),
+                ], padding=16, spacing=6),
+            ], fill_max_size=False),
+            self._device_card(ui),
+            ui.spacer(height=4),
+        ]
+
+        if self._was_interrupted and not running and not done and not failed:
+            children.append(ui.card([
+                ui.row([ui.icon("rounded:info", size=22, tint="warning"), ui.spacer(width=8),
+                        ui.text("Предыдущая попытка была прервана", "bodySmall", color="warning")]),
+            ], padding=12))
+
+        if not done and not running:
+            children.append(self._modules_requirement_card(ui))
+            children.append(ui.spacer(height=4))
+
+        if not done and not running and not self._guide_read:
+            children.append(self._warning_plate(ui))
+
+        if running:
+            elapsed = time.time() - self._started_at
+            eta = max(0, int(self._duration - elapsed))
+            m, s = divmod(eta, 60)
+            stage_sub = ""
+            if 0 <= self._stage_index < len(STAGES):
+                stage_sub = STAGES[self._stage_index][3]
+            children.append(ui.wavy_progress(progress=self._progress, size=84))
+            children.append(ui.text("%d%%" % int(self._progress * 100), "headlineSmall", color="primary"))
+            if stage_sub:
+                children.append(ui.text(stage_sub, "bodySmall", color="muted"))
+            children.append(ui.text("Осталось: %d:%02d" % (m, s), "labelLarge", color="muted"))
+        elif done:
+            children.append(ui.linear_progress(progress=1.0))
+            children.append(ui.text("100%", "headlineSmall", color="success"))
+
+            children.append(ui.card([
+                ui.row([
+                    ui.icon("rounded:system_update", size=32, tint="warning"),
+                    ui.spacer(width=12),
+                    ui.text("ПЕРЕЗАГРУЗИТЕ УСТРОЙСТВО", "titleLarge", color="warning"),
+                ]),
+                ui.spacer(height=6),
+                ui.text("Временный рут активирован. Для применения изменений необходима перезагрузка.", "bodyMedium"),
+            ], padding=16))
+
+            children.append(self._session_card(ui))
+        elif failed:
+            children.append(ui.linear_progress(progress=1.0))
+            children.append(ui.card([
+                ui.row([ui.icon("rounded:warning", size=28, tint="error"), ui.spacer(width=8),
+                        ui.text("Сбой на этапе выдачи", "titleMedium", color="error")]),
+                ui.spacer(height=6),
+                ui.text("Окружение нестабильно, повтори попытку позже.", "bodyMedium", color="error"),
+            ], padding=16))
+        else:
+            children.append(ui.linear_progress(progress=0.0))
+            children.append(ui.text("0%", "headlineSmall", color="muted"))
+
+        if running:
+            children.append(self._stage_strip(ui))
+
+        log_text = self._visible_log()
+        if log_text:
+            children.append(ui.card([ui.log_panel(log_text, max_height=200)], padding=8))
+
+        if done:
+            children.append(ui.text("Сессий всего: %d" % self._total_runs, "labelSmall", color="muted"))
+            children.append(ui.button("Активные гранты", on_click=lambda: self.navigate("grants"), style="filled", fill_max_width=True))
+            children.append(ui.row([
+                ui.button("Сброс", on_click=self._reset, style="outlined", fill_max_width=True),
+                ui.button("Справочник", on_click=lambda: self.navigate("guide"), style="tonal", fill_max_width=True),
+            ], spacing=8))
+            children.append(ui.row([
+                ui.button("Скопировать лог", on_click=self._copy_log, style="text", fill_max_width=True),
+                ui.button("Карточка сессии", on_click=self._copy_card, style="text", fill_max_width=True),
+            ], spacing=8))
+        elif running:
+            children.append(ui.button("Прервать", on_click=self._stop, style="outlined", fill_max_width=True))
+        elif failed:
+            children.append(ui.button("Попробовать снова", on_click=self._reset, style="filled", fill_max_width=True))
+        else:
+            if self._guide_read:
+                children.append(ui.button("Предполётная проверка", on_click=self._open_preflight, style="filled", fill_max_width=True))
+            else:
+                children.append(ui.button("Сначала прочитайте справочник", on_click=self._force_guide, style="tonal", fill_max_width=True))
+            children.append(ui.button("Справочник", on_click=lambda: self.navigate("guide"), style="tonal", fill_max_width=True))
+
+        return ui.scaffold(title="Root Forge", content=ui.lazy_column(children, padding=16, spacing=8))
+
+    def _device_card(self, ui):
+        d = self._device_info()
+        brand = d.get("brand") or d.get("manufacturer") or "—"
+        model = d.get("model") or "—"
+        rel = d.get("release") or d.get("androidVersion") or "—"
+        kern = d.get("kernel") or d.get("kernelVersion") or "—"
+        return ui.card([
+            ui.settings_row("Устройство", "%s %s" % (brand, model), icon="rounded:smartphone"),
+            ui.divider(),
+            ui.settings_row("Android", str(rel), icon="rounded:android"),
+            ui.divider(),
+            ui.settings_row("Ядро", str(kern), icon="rounded:memory"),
+        ], padding=8)
+
+    def _modules_requirement_card(self, ui):
+        return ui.card([
+            ui.row([ui.icon("rounded:extension", size=26, tint="primary"), ui.spacer(width=8), ui.text("Модули · требования", "titleMedium")]),
+            ui.spacer(height=6),
+            ui.text("Установка модулей работает через внешний бэкенд.", "bodySmall", color="muted"),
+            ui.spacer(height=10),
+            ui.settings_row("KernelSU", "Приоритетный бэкенд", icon="rounded:shield"),
+            ui.divider(),
+            ui.settings_row("Magisk", "Альтернатива", icon="rounded:extension"),
+            ui.divider(),
+            ui.settings_row("APatch", "Экспериментально", icon="rounded:science"),
+            ui.spacer(height=8),
+            ui.row([ui.icon("rounded:info", size=18, tint="warning"), ui.spacer(width=6), ui.text("Без KernelSU модули ставятся с ограничениями.", "labelSmall", color="warning")]),
+        ], padding=12)
+
+    def _warning_plate(self, ui):
+        return ui.card([
+            ui.row([ui.icon("rounded:warning", size=28, tint="error"), ui.spacer(width=8), ui.text("ОБЯЗАТЕЛЬНО К ПРОЧТЕНИЮ", "titleMedium", color="error")]),
+            ui.spacer(height=6),
+            ui.text("Перед запуском вы ОБЯЗАНЫ прочитать справочник. Неудачная попытка может привести к окирпичиванию.", "bodyMedium", color="error"),
+            ui.spacer(height=8),
+            ui.bounce_button("Прочитать справочник", on_click=lambda: self.navigate("guide"), fill_max_width=True),
+        ], padding=16)
+
+    def _session_card(self, ui):
+        up = self._session_uptime()
+        m, s = divmod(up, 60)
+        h, m = divmod(m, 60)
+        return ui.card([
+            ui.row([ui.icon("rounded:lock_open", size=26, tint="success"), ui.spacer(width=8), ui.text("Активная сессия", "titleMedium", color="success")]),
+            ui.spacer(height=6),
+            ui.settings_row("su", SU_VERSION, icon="rounded:terminal"),
+            ui.divider(),
+            ui.settings_row("UID", "0 (root)", icon="rounded:key"),
+            ui.divider(),
+            ui.settings_row("PID", str(FAKE_PID), icon="rounded:memory"),
+            ui.divider(),
+            ui.settings_row("Uptime", "%d:%02d:%02d" % (h, m, s), icon="rounded:timer"),
+            ui.divider(),
+            ui.settings_row("Грантов выдано", str(len(self._session_grants)), icon="rounded:badge"),
+        ], padding=8)
+
+    def _current_stage_title(self):
+        if 0 <= self._stage_index < len(STAGES):
+            return STAGES[self._stage_index][2]
+        return "Подготовка..."
+
+    def _stage_strip(self, ui):
+        items = []
+        for i, (a, b, title, _) in enumerate(STAGES):
+            if self._progress >= b:
+                sub, color, label = 1.0, "success", "✓ " + title
+            elif self._progress >= a:
+                span = max(0.0001, b - a)
+                sub = max(0.0, min(1.0, (self._progress - a) / span))
+                color, label = "primary", "● " + title
+            else:
+                sub, color, label = 0.0, "muted", "○ " + title
+            items.append(ui.text(label, "labelSmall", color=color))
+            items.append(ui.linear_progress(progress=sub))
+            items.append(ui.spacer(height=4))
+        return ui.card(items, padding=12)
+
+    def _force_guide(self):
+        try:
+            self.toast("Справочник обязателен к прочтению")
+            self.navigate("guide")
+        except Exception:
+            pass
+
+    def _open_preflight(self):
+        self._roll_preflight()
+        try:
+            self.navigate("preflight")
+        except Exception:
+            pass
+
+    def screen_preflight(self, ui, api, state=None):
+        try:
+            return self._render_preflight(ui)
+        except Exception as e:
+            return ui.scaffold(title="Ошибка", content=ui.text(str(e), color="error"))
+
+    def _render_preflight(self, ui):
+        checks = self._preflight_checks()
+        all_ok = all(ok for _, ok, _ in checks)
+        items = []
+        for name, ok, detail in checks:
+            icon = "rounded:check_circle" if ok else "rounded:error"
+            tint = "success" if ok else "error"
+            items.append(ui.row([ui.icon(icon, size=22, tint=tint), ui.spacer(width=8), ui.column([ui.text(name, "bodyMedium"), ui.text(detail, "labelSmall", color="muted")], spacing=0)], padding=4))
+            items.append(ui.divider())
+
+        return ui.scaffold(
+            title="Проверка",
+            show_back=True,
+            content=ui.lazy_column([
+                ui.text("Проверка условий", "titleLarge"),
+                ui.text("Все пункты должны быть зелёными.", "bodySmall", color="muted"),
+                ui.spacer(height=8),
+                ui.card(items, padding=8),
+                ui.spacer(height=8),
+                ui.button("Запустить" if all_ok else "Условия не выполнены", on_click=self._launch_from_preflight, style="filled" if all_ok else "outlined", enabled=all_ok, fill_max_width=True),
+                ui.button("Перепроверить", on_click=self._reroll_preflight, style="text", fill_max_width=True),
+                ui.spacer(height=8),
+                ui.button("Назад", on_click=lambda: self.navigate("main"), style="text", fill_max_width=True),
+                ui.spacer(height=16),
+            ], padding=16, spacing=8)
+        )
+
+    def _launch_from_preflight(self):
+        try:
+            self.navigate("main")
+        except Exception:
+            pass
+        self._start()
+
+    def screen_grants(self, ui, api, state=None):
+        try:
+            return self._render_grants(ui)
+        except Exception as e:
+            return ui.scaffold(title="Ошибка", content=ui.text(str(e), color="error"))
+
+    def _render_grants(self, ui):
+        grants = self._session_grants if self._session_grants else self._pick_grants()
+        items = []
+        for name, pkg, when, icon in grants:
+            items.append(ui.settings_row(name, "%s · %s" % (pkg, when), icon=icon))
+            items.append(ui.divider())
+
+        return ui.scaffold(
+            title="Гранты",
+            show_back=True,
+            content=ui.lazy_column([
+                ui.row([ui.icon("rounded:badge", size=32, tint="success"), ui.spacer(width=8), ui.column([ui.text("Доступ к su", "titleLarge"), ui.text("%d приложений" % len(grants), "bodySmall", color="muted")], spacing=0)]),
+                ui.spacer(height=8),
+                ui.card(items, padding=8),
+                ui.spacer(height=8),
+                ui.card([ui.text("Все гранты действуют до перезагрузки.", "bodySmall", color="muted"), ui.text("После reboot сессия su выгружается из RAM.", "bodySmall", color="muted")], padding=12),
+                ui.spacer(height=8),
+                ui.button("Назад", on_click=lambda: self.navigate("main"), style="filled", fill_max_width=True),
+                ui.spacer(height=16),
+            ], padding=16, spacing=8)
+        )
+
+    def _pick_grants(self):
+        pool = list(GRANTS_POOL)
+        random.shuffle(pool)
+        count = random.randint(4, 6)
+        chosen = pool[:count]
+        times = random.sample(TIME_LABELS, min(count, len(TIME_LABELS)))
+        times.sort(key=lambda t: TIME_LABELS.index(t))
+        result = []
+        for (name, pkg, icon), when in zip(chosen, times):
+            result.append((name, pkg, when, icon))
+        return result
+
+    def _load_saved_grants(self):
+        try:
+            raw = self.get_setting("rf_grants", "")
+            if raw:
+                data = json.loads(raw)
+                if isinstance(data, list) and data:
+                    return [tuple(x) for x in data]
+        except Exception:
+            pass
+        grants = self._pick_grants()
+        try:
+            self.set_setting("rf_grants", json.dumps(grants))
+        except Exception:
+            pass
+        return grants
+
+    def _start(self):
+        if self._running:
+            return
+        if not self._guide_read:
+            self._force_guide()
+            return
+        self._running = True
+        self._state = "running"
+        self._was_interrupted = False
+        self._progress = 0.0
+        self._stage_index = 0
+        self._log_done = []
+        self._log_queue = []
+        self._typing_target = ""
+        self._typing_current = ""
+        self._started_at = time.time()
+        self._finished_at = 0.0
+        self._duration = BASE_DURATION * (1 + random.uniform(-DURATION_JITTER, DURATION_JITTER))
+        self._pending_grants = self._pick_grants()
+        self._log_line("Root Forge %s · запуск" % __version__)
+        self.set_setting("rf_state", "running")
+        try:
+            self.refresh()
+        except Exception:
+            pass
+        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread.start()
+
+    def _stop(self):
+        self._running = False
+        self._state = "idle"
+        self._progress = 0.0
+        self._stage_index = -1
+        self.set_setting("rf_state", "idle")
+        try:
+            self.refresh()
+        except Exception:
+            pass
+
+    def _reset(self):
+        self._running = False
+        self._state = "idle"
+        self._progress = 0.0
+        self._stage_index = -1
+        self._log_done = []
+        self._log_queue = []
+        self._typing_target = ""
+        self._typing_current = ""
+        self._finished_at = 0.0
+        self._was_interrupted = False
+        self.set_setting("rf_state", "idle")
+        try:
+            self.refresh()
+        except Exception:
+            pass
+
+    def _worker(self):
+        try:
+            start_time = time.time()
+            last_stage = -1
+            extra_log = {
+                0.08: "mount -o rw -> OK",
+                0.18: "avb: boot disabled",
+                0.28: "sepolicy: injected",
+                0.38: "ksud: su deployed",
+                0.48: "uid=0(root) granted",
+                0.58: "overlayfs: masked",
+                0.68: "magisk: root hidden",
+                0.78: "safetynet: bypassed",
+                0.88: "cleaning logs",
+                0.95: "daemon active",
+            }
+            logged_extra = set()
+
+            while self._running:
+                elapsed = time.time() - start_time
+                p = elapsed / self._duration
+                if p >= 0.999:
+                    p = 1.0
+
+                self._progress = p
+
+                if p >= 1.0:
+                    idx = len(STAGES) - 1
+                else:
+                    idx = 0
+                    for i, (a, b, _, _) in enumerate(STAGES):
+                        if a <= p < b:
+                            idx = i
+                            break
+
+                if idx != last_stage:
+                    last_stage = idx
+                    self._stage_index = idx
+                    _, _, title, _ = STAGES[idx]
+                    self._log_line("[STAGE] %s" % title)
+                    try:
+                        self.api.getAndroid().vibrate(40)
+                    except Exception:
+                        pass
+
+                for k, msg in extra_log.items():
+                    if p >= k and k not in logged_extra:
+                        logged_extra.add(k)
+                        self._log_line("[*] " + msg)
+
+                self._advance_typing()
+
+                if p >= 1.0:
+                    break
+
+                try:
+                    self.refresh()
+                except Exception:
+                    pass
+                time.sleep(TICK)
+
+            if not self._running:
+                return
+
+            if random.random() < FAIL_CHANCE:
+                self._log_line("[*] environment check failed")
+                self._log_line("[!] TEMP ROOT FAILED")
+                self._drain_typing()
+                self._state = "failed"
+                self.set_setting("rf_state", "idle")
+                try:
+                    self.api.getAndroid().vibratePattern([0, 300, 100, 300])
+                except Exception:
+                    pass
+                try:
+                    self.refresh()
+                except Exception:
+                    pass
+                return
+
+            self._log_line("[+] TEMP ROOT SUCCESSFUL")
+            self._log_line("[!] REBOOT REQUIRED")
+            self._drain_typing()
+
+            self._progress = 1.0
+            self._stage_index = len(STAGES) - 1
+            self._state = "done"
+            self._finished_at = time.time()
+            self._session_grants = self._pending_grants or self._pick_grants()
+            self._total_runs += 1
+            self.set_setting("rf_state", "done")
+            self.set_setting("rf_finished", self._finished_at)
+            self.set_setting("rf_total_runs", self._total_runs)
+            try:
+                self.set_setting("rf_grants", json.dumps(self._session_grants))
+            except Exception:
+                pass
+
+            try:
+                self.api.getAndroid().vibratePattern([0, 150, 80, 150, 80, 400])
+            except Exception:
+                pass
+            try:
+                self.api.getAndroid().audioTone(880, 400)
+            except Exception:
+                pass
+            try:
+                self.refresh()
+            except Exception:
+                pass
+        except Exception as e:
+            self._log_done.append("[!] worker error: %s" % str(e))
+        finally:
+            self._running = False
+
+    def _drain_typing(self):
+        guard = 0
+        while (self._typing_target or self._log_queue) and guard < 400:
+            self._advance_typing()
+            try:
+                self.refresh()
+            except Exception:
+                pass
+            time.sleep(TICK)
+            guard += 1
+
+    def _advance_typing(self):
+        try:
+            if not self._typing_target and self._log_queue:
+                self._typing_target = self._log_queue.pop(0)
+                self._typing_current = ""
+            if self._typing_target:
+                next_len = min(len(self._typing_target), len(self._typing_current) + TYPE_CHARS_PER_TICK)
+                self._typing_current = self._typing_target[:next_len]
+                if self._typing_current == self._typing_target:
+                    self._log_done.append(self._typing_target)
+                    if len(self._log_done) > LOG_MAX:
+                        self._log_done = self._log_done[-LOG_MAX:]
+                    self._typing_target = ""
+                    self._typing_current = ""
+        except Exception:
+            pass
+
+    def _log_line(self, text):
+        try:
+            self._log_queue.append(text)
+            self._trim_log_queue()
+        except Exception:
+            pass
+
+    def _trim_log_queue(self):
+        # Не даём очереди "допечатки" разрастаться: если прилетело
+        # сразу много строк (короткий DURATION, лаги), лишние уходят
+        # в лог сразу, без посимвольной анимации — иначе drain в конце
+        # забега может надолго подвесить экран.
+        max_pending = 3
+        while len(self._log_queue) > max_pending:
+            self._log_done.append(self._log_queue.pop(0))
+        if len(self._log_done) > LOG_MAX:
+            self._log_done = self._log_done[-LOG_MAX:]
+
+    def _visible_log(self):
+        lines = list(self._log_done[-25:])
+        if self._typing_target:
+            cursor = "▌" if int(time.time() * 2) % 2 == 0 else " "
+            lines.append(self._typing_current + cursor)
+        return "\n".join(lines)
+
+    def _copy_log(self):
+        try:
+            lines = list(self._log_done)
+            if self._typing_target:
+                lines.append(self._typing_target)
+            lines.extend(self._log_queue)
+            text = "\n".join(lines) if lines else "Root Forge: сессия пуста"
+            self.api.getAndroid().clipboardSet(text)
+            self.toast("Лог скопирован")
+        except Exception:
+            pass
+
+    def _copy_card(self):
+        try:
+            up = self._session_uptime()
+            m, s = divmod(up, 60)
+            h, m = divmod(m, 60)
+            lines = [
+                "=== ROOT FORGE — SESSION CARD ===",
+                "su: %s" % SU_VERSION,
+                "uid: 0 (root)",
+                "pid: %d" % FAKE_PID,
+                "uptime: %d:%02d:%02d" % (h, m, s),
+                "grants: %d" % len(self._session_grants),
+                "total sessions: %d" % self._total_runs,
+            ]
+            text = "\n".join(lines)
+            self.api.getAndroid().clipboardSet(text)
+            self.toast("Карточка скопирована")
+        except Exception:
+            pass
+
+    def screen_guide(self, ui, api, state=None):
+        try:
+            return self._render_guide(ui)
+        except Exception as e:
+            return ui.scaffold(title="Ошибка", content=ui.text(str(e), color="error"))
+
+    def _render_guide(self, ui):
+        if not self._guide_read:
+            self._guide_read = True
+            try:
+                self.set_setting("rf_guide_read", True)
+            except Exception:
+                pass
+
+        return ui.scaffold(
+            title="Справочник",
+            show_back=True,
+            content=ui.lazy_column([
+                ui.card([
+                    ui.row([ui.icon("rounded:warning", size=36, tint="error"), ui.spacer(width=8), ui.text("ПРОЧТИ ДО КОНЦА", "titleLarge", color="error")]),
+                    ui.spacer(height=8),
+                    ui.text("Временный рут — процедура с рисками. Неудачная попытка при плохих условиях может привести к окирпичиванию.", "bodyMedium", color="error"),
+                    ui.spacer(height=6),
+                    ui.text("Если не уверен — НЕ запускай.", "labelLarge", color="error"),
+                ], padding=16),
+                ui.spacer(height=8),
+                ui.card([
+                    ui.row([ui.icon("rounded:shield", size=40, tint="primary"), ui.spacer(width=8), ui.text("Что такое temp root?", "titleLarge")]),
+                    ui.spacer(height=8),
+                    ui.text("Это режим суперпользователя до перезагрузки. Демон su живёт в оперативной памяти, а не на диске. После перезагрузки следов не остаётся.", "bodyMedium"),
+                ], padding=16),
+                ui.spacer(height=8),
+                ui.text("Отличия от постоянного", "titleMedium"),
+                ui.card([
+                    ui.settings_row("Permanent", "su в /system", icon="rounded:lock"),
+                    ui.divider(),
+                    ui.settings_row("Temp", "su в RAM", icon="rounded:timer"),
+                ], padding=8),
+                ui.spacer(height=8),
+                ui.text("Модули и бэкенды", "titleMedium"),
+                ui.card([
+                    ui.text("KernelSU", "labelLarge", color="primary"),
+                    ui.text("Kernel-based. Для temp root лучше всего.", "bodySmall"),
+                    ui.spacer(height=6),
+                    ui.text("Magisk", "labelLarge", color="primary"),
+                    ui.text("Systemless. Больше следов.", "bodySmall"),
+                    ui.spacer(height=6),
+                    ui.text("APatch", "labelLarge", color="primary"),
+                    ui.text("Экспериментальный.", "bodySmall"),
+                ], padding=16),
+                ui.spacer(height=8),
+                ui.card([
+                    ui.text("Root Forge v%s" % __version__, "labelSmall", color="muted"),
+                    ui.text("Всего временных рутов: %d" % self._total_runs, "labelSmall", color="muted"),
+                ], padding=12),
+                ui.spacer(height=8),
+                ui.button("Понятно", on_click=lambda: self.navigate("main"), style="filled", fill_max_width=True),
+                ui.spacer(height=16),
+            ], padding=16, spacing=8)
+        )
+
+    def on_plugin_disable(self):
+        self._shutdown()
+
+    def on_plugin_unload(self):
+        self._shutdown()
+
+    def _shutdown(self):
+        self._running = False
+        self._ready = False
+        t = self._thread
+        if t is not None and t.is_alive():
+            try:
+                t.join(timeout=2)
+            except Exception:
+                pass

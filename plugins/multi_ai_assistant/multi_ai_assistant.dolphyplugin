@@ -1,0 +1,1104 @@
+__id__ = "multi_ai_assistant"
+__name__ = "Multi AI Assistant"
+__version__ = "1.0.0"
+__author__ = "Dolphy User"
+__description__ = "Чат с разными ИИ (ChatGPT, Gemini, Claude, NVIDIA, Groq, OpenRouter и др.) через свои API-ключи. Сохраняет историю чатов."
+__icon__ = "rounded:smart_toy"
+__permissions__ = []
+
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+KEYS_SETTING = "keys_v1"
+MODELS_SETTING = "models_v1"
+CONVERSATIONS_SETTING = "conversations_v2"
+ACTIVE_CONV_SETTING = "active_conv_v2"
+MAX_HISTORY = 40
+MAX_STORED_MESSAGES = 300
+MAX_STORED_CONVERSATIONS = 80
+API_CONTEXT_MESSAGES = 24
+REQUEST_TIMEOUT = 45
+
+# ──────────────────────────────────────────────────────────────
+# Умный фильтр моделей: в каталогах (особенно у NVIDIA NIM) вперемешку
+# лежат модели для общения и служебные модели (embedding, guard/safety,
+# распознавание речи, генерация картинок, биология и т.д.), которые
+# ломаются на /chat/completions. Отфильтровываем явно не-чатовые,
+# а похожие на чатовые — поднимаем наверх списка.
+# ──────────────────────────────────────────────────────────────
+NON_CHAT_KEYWORDS = (
+    "embed", "rerank", "retriev", "guard", "nemoguard", "safety", "moderat",
+    "whisper", "tts", "speech", "audio", "transcribe", "parakeet", "riva",
+    "canary", "fastpitch", "clip", "ocr", "vae", "diffusion", "stable-diffusion",
+    "sdxl", "dall-e", "dalle", "image-gen", "text-to-image", "esm2", "esmfold",
+    "genmol", "proteinmpnn", "openfold", "diffdock", "alphafold", "bionemo",
+    "molmim", "topic-control", "jailbreak", "content-safety", "nv-embed",
+    "reranking", "e5-mistral", "bge-",
+)
+CHAT_HINT_KEYWORDS = (
+    "instruct", "chat", "turbo", "gpt", "llama", "mixtral", "mistral", "qwen",
+    "phi", "gemma", "deepseek", "grok", "command", "nemotron", "yi-", "dbrx",
+    "claude", "gemini", "sonar", "reasoning", "o1", "o3", "o4",
+)
+
+
+def _looks_like_chat_model(model_id):
+    low = str(model_id).lower()
+    return not any(k in low for k in NON_CHAT_KEYWORDS)
+
+
+def _chat_rank(model_id):
+    low = str(model_id).lower()
+    return 0 if any(k in low for k in CHAT_HINT_KEYWORDS) else 1
+
+
+def _rank_and_filter(ids):
+    cleaned = sorted(set(str(i) for i in ids if i))
+    chatty = [m for m in cleaned if _looks_like_chat_model(m)]
+    chatty.sort(key=lambda m: (_chat_rank(m), m))
+    return chatty
+
+# ──────────────────────────────────────────────────────────────
+# Провайдеры: id, имя, иконка, ссылка где взять ключ, инструкция,
+# адрес API, формат запроса (openai / anthropic / gemini), модель по умолчанию
+# ──────────────────────────────────────────────────────────────
+PROVIDERS = [
+    {
+        "id": "openai",
+        "name": "ChatGPT (OpenAI)",
+        "icon": "💬",
+        "key_url": "https://platform.openai.com/api-keys",
+        "guide": "Зарегистрируйтесь на platform.openai.com → откройте ссылку выше → "
+                 "«Create new secret key» → скопируйте ключ (начинается с sk-).",
+        "base_url": "https://api.openai.com/v1/chat/completions",
+        "models_url": "https://api.openai.com/v1/models",
+        "style": "openai",
+        "default_model": "gpt-4o-mini",
+    },
+    {
+        "id": "gemini",
+        "name": "Gemini (Google)",
+        "icon": "✨",
+        "key_url": "https://aistudio.google.com/app/apikey",
+        "guide": "Войдите в Google AI Studio своим Google-аккаунтом → «Get API key» → "
+                 "«Create API key». Бесплатный лимит запросов в день.",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        "models_url": "https://generativelanguage.googleapis.com/v1beta/models",
+        "style": "gemini",
+        "default_model": "gemini-2.0-flash",
+    },
+    {
+        "id": "claude",
+        "name": "Claude (Anthropic)",
+        "icon": "🧠",
+        "key_url": "https://console.anthropic.com/settings/keys",
+        "guide": "Войдите в console.anthropic.com → Settings → API Keys → "
+                 "«Create Key». Нужно пополнить баланс (платно).",
+        "base_url": "https://api.anthropic.com/v1/messages",
+        "models_url": "https://api.anthropic.com/v1/models",
+        "style": "anthropic",
+        "default_model": "claude-3-5-haiku-20241022",
+    },
+    {
+        "id": "nvidia",
+        "name": "NVIDIA NIM",
+        "icon": "🟩",
+        "key_url": "https://build.nvidia.com/",
+        "guide": "Войдите через NVIDIA аккаунт на build.nvidia.com → откройте "
+                 "любую модель → «Get API Key». Бесплатные кредиты при регистрации.\n"
+                 "⚠️ Каталог NVIDIA NIM нестабилен: многие модели в списке — это не "
+                 "чат-модели (embedding, guard, распознавание речи, картинки и т.д.), "
+                 "а часть рабочих моделей NVIDIA периодически снимает с хостинга без "
+                 "предупреждения. После скана нажмите «✅ Проверить модель», прежде чем "
+                 "писать в чат — так сразу видно, рабочая модель или нет.",
+        "base_url": "https://integrate.api.nvidia.com/v1/chat/completions",
+        "models_url": "https://integrate.api.nvidia.com/v1/models",
+        "style": "openai",
+        "default_model": "meta/llama-3.3-70b-instruct",
+    },
+    {
+        "id": "groq",
+        "name": "Groq",
+        "icon": "⚡",
+        "key_url": "https://console.groq.com/keys",
+        "guide": "Зарегистрируйтесь на console.groq.com → «Create API Key». "
+                 "Очень быстрый и бесплатный инференс.",
+        "base_url": "https://api.groq.com/openai/v1/chat/completions",
+        "models_url": "https://api.groq.com/openai/v1/models",
+        "style": "openai",
+        "default_model": "llama-3.1-8b-instant",
+    },
+    {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "icon": "🌐",
+        "key_url": "https://openrouter.ai/keys",
+        "guide": "Войдите на openrouter.ai → Keys → «Create Key». Один ключ "
+                 "даёт доступ к десяткам моделей (OpenAI, Anthropic, Meta и др.).",
+        "base_url": "https://openrouter.ai/api/v1/chat/completions",
+        "models_url": "https://openrouter.ai/api/v1/models",
+        "style": "openai",
+        "default_model": "openai/gpt-4o-mini",
+    },
+    {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "icon": "🐋",
+        "key_url": "https://platform.deepseek.com/api_keys",
+        "guide": "Зарегистрируйтесь на platform.deepseek.com → API Keys → "
+                 "«Create new API key». Недорогие модели.",
+        "base_url": "https://api.deepseek.com/chat/completions",
+        "models_url": "https://api.deepseek.com/models",
+        "style": "openai",
+        "default_model": "deepseek-chat",
+    },
+    {
+        "id": "xai",
+        "name": "Grok (xAI)",
+        "icon": "🤖",
+        "key_url": "https://console.x.ai/",
+        "guide": "Войдите в console.x.ai → API Keys → «Create API Key».",
+        "base_url": "https://api.x.ai/v1/chat/completions",
+        "models_url": "https://api.x.ai/v1/models",
+        "style": "openai",
+        "default_model": "grok-2-latest",
+    },
+    {
+        "id": "mistral",
+        "name": "Mistral",
+        "icon": "🌬️",
+        "key_url": "https://console.mistral.ai/api-keys/",
+        "guide": "Войдите в console.mistral.ai → API Keys → «Create new key». "
+                 "Есть бесплатный тариф.",
+        "base_url": "https://api.mistral.ai/v1/chat/completions",
+        "models_url": "https://api.mistral.ai/v1/models",
+        "style": "openai",
+        "default_model": "mistral-small-latest",
+    },
+    {
+        "id": "together",
+        "name": "Together AI",
+        "icon": "🧩",
+        "key_url": "https://api.together.ai/settings/api-keys",
+        "guide": "Зарегистрируйтесь на api.together.ai → Settings → API Keys.",
+        "base_url": "https://api.together.xyz/v1/chat/completions",
+        "models_url": "https://api.together.xyz/v1/models",
+        "style": "openai",
+        "default_model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    },
+    {
+        "id": "perplexity",
+        "name": "Perplexity",
+        "icon": "🔎",
+        "key_url": "https://www.perplexity.ai/settings/api",
+        "guide": "Войдите в настройки Perplexity → API → «Generate». "
+                 "Модели с доступом к поиску в интернете.",
+        "base_url": "https://api.perplexity.ai/chat/completions",
+        "models_url": None,
+        "style": "openai",
+        "default_model": "sonar",
+    },
+]
+
+PROVIDERS_BY_ID = {p["id"]: p for p in PROVIDERS}
+
+
+def _fmt_err(e):
+    if isinstance(e, urllib.error.HTTPError):
+        try:
+            body = e.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            body = ""
+        return "HTTP {}: {}".format(e.code, body or e.reason)
+    if isinstance(e, urllib.error.URLError):
+        return "Сеть недоступна: " + str(e.reason)[:150]
+    return str(e)[:200]
+
+
+class MultiAIAssistant(BasePlugin):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._ready = False
+        self.page = "chat"
+        self.provider_id = "openai"
+        self.keys = {}
+        self.models = {}
+        self.show_key = {}
+        self.conversations = {}
+        self.active_conv = {}
+        self.input_text = ""
+        self.system_prompt = ""
+        self.busy = False
+        self.error = ""
+        self.key_edit = {}
+        self.scanned_models = {}
+        self.scan_busy = {}
+        self.scan_error = {}
+        self.verify_busy = {}
+        self.verify_result = {}
+
+    # ─────────────── lifecycle ───────────────
+
+    def on_plugin_load(self):
+        try:
+            self.keys = self._load_json(KEYS_SETTING, {})
+            self.models = self._load_json(MODELS_SETTING, {})
+            self.system_prompt = str(self.get_setting("system_prompt", "") or "")
+            saved_provider = str(self.get_setting("last_provider", "openai") or "openai")
+            self.provider_id = saved_provider if saved_provider in PROVIDERS_BY_ID else "openai"
+            self.key_edit = dict(self.keys)
+
+            raw_convs = self._load_json(CONVERSATIONS_SETTING, [])
+            self.conversations = {}
+            if isinstance(raw_convs, list):
+                for c in raw_convs:
+                    if isinstance(c, dict) and c.get("id"):
+                        c.setdefault("messages", [])
+                        c.setdefault("title", "")
+                        c.setdefault("provider_id", self.provider_id)
+                        c.setdefault("updated", c.get("created", time.time()))
+                        self.conversations[c["id"]] = c
+
+            raw_active = self._load_json(ACTIVE_CONV_SETTING, {})
+            self.active_conv = raw_active if isinstance(raw_active, dict) else {}
+            self._ready = True
+            self.add_module(
+                title="Multi AI Assistant",
+                description="ChatGPT, Gemini, Claude, NVIDIA, Groq и другие",
+                icon="smart_toy",
+                screen="main",
+                section="PLUGINS",
+            )
+        except Exception as exc:
+            self.error = str(exc)[:200]
+
+    def on_plugin_unload(self):
+        self._ready = False
+
+    def on_plugin_disable(self):
+        self._ready = False
+
+    def _load_json(self, key, default):
+        try:
+            value = self.get_setting(key, default)
+            if isinstance(value, str):
+                try:
+                    return json.loads(value)
+                except Exception:
+                    return default
+            if isinstance(value, (dict, list)):
+                return value
+            return default
+        except Exception:
+            return default
+
+    def _safe_refresh(self):
+        if not self._ready:
+            return
+        try:
+            self.refresh()
+        except Exception:
+            pass
+
+    # ─────────────── беседы (сохраняются на устройстве) ───────────────
+
+    @staticmethod
+    def _format_ts(ts):
+        try:
+            return time.strftime("%d.%m %H:%M", time.localtime(float(ts)))
+        except Exception:
+            return ""
+
+    def _persist_conversations(self):
+        try:
+            convs = sorted(self.conversations.values(), key=lambda c: c.get("updated", 0), reverse=True)
+            convs = convs[:MAX_STORED_CONVERSATIONS]
+            for c in convs:
+                msgs = c.get("messages") or []
+                if len(msgs) > MAX_STORED_MESSAGES:
+                    c["messages"] = msgs[-MAX_STORED_MESSAGES:]
+            self.conversations = {c["id"]: c for c in convs}
+            self.set_setting(CONVERSATIONS_SETTING, convs)
+            self.set_setting(ACTIVE_CONV_SETTING, self.active_conv)
+        except Exception:
+            pass
+
+    def _new_conversation(self, provider_id):
+        conv_id = uuid.uuid4().hex[:12]
+        now = time.time()
+        self.conversations[conv_id] = {
+            "id": conv_id, "provider_id": provider_id, "title": "",
+            "created": now, "updated": now, "messages": [],
+        }
+        self.active_conv[provider_id] = conv_id
+        self._persist_conversations()
+        return conv_id
+
+    def _current_conv_id(self):
+        conv_id = self.active_conv.get(self.provider_id)
+        if conv_id and conv_id in self.conversations:
+            return conv_id
+        return self._new_conversation(self.provider_id)
+
+    def _current_conv(self):
+        return self.conversations[self._current_conv_id()]
+
+    def _history(self):
+        return self._current_conv()["messages"]
+
+    def _start_new_chat(self, *_a):
+        self._new_conversation(self.provider_id)
+        self.error = ""
+        self._safe_refresh()
+
+    def _set_title(self, value):
+        conv = self._current_conv()
+        conv["title"] = str(value or "")[:60]
+        self._persist_conversations()
+
+    def _open_conversation(self, conv_id):
+        conv = self.conversations.get(conv_id)
+        if not conv:
+            return
+        self.provider_id = conv.get("provider_id", self.provider_id)
+        self.active_conv[self.provider_id] = conv_id
+        try:
+            self.set_setting("last_provider", self.provider_id)
+        except Exception:
+            pass
+        self._persist_conversations()
+        self.error = ""
+        self._go("chat")
+
+    def _delete_conversation(self, conv_id):
+        conv = self.conversations.pop(conv_id, None)
+        if conv and self.active_conv.get(conv.get("provider_id")) == conv_id:
+            del self.active_conv[conv["provider_id"]]
+        self._persist_conversations()
+        self.toast("Чат удалён")
+        self._safe_refresh()
+
+    def _copy_text(self, text):
+        try:
+            ok = self.api.getAndroid().clipboardSet(str(text))
+            self.toast("Скопировано" if ok else "Не удалось скопировать")
+        except Exception as exc:
+            self.toast("Ошибка: " + str(exc)[:60])
+
+    # ─────────────── настройки ключей ───────────────
+
+    def _set_key_edit(self, provider_id, value):
+        self.key_edit[provider_id] = str(value or "")
+
+    def _save_key(self, provider_id):
+        value = str(self.key_edit.get(provider_id, "")).strip()
+        self.keys[provider_id] = value
+        try:
+            self.set_setting(KEYS_SETTING, self.keys)
+        except Exception as exc:
+            self.toast("Ошибка сохранения: " + str(exc)[:80])
+            return
+        self.toast("Ключ сохранён" if value else "Ключ очищен")
+        self._safe_refresh()
+
+    def _clear_key(self, provider_id):
+        self.keys[provider_id] = ""
+        self.key_edit[provider_id] = ""
+        try:
+            self.set_setting(KEYS_SETTING, self.keys)
+        except Exception:
+            pass
+        self.toast("Ключ удалён")
+        self._safe_refresh()
+
+    def _toggle_show_key(self, provider_id):
+        self.show_key[provider_id] = not self.show_key.get(provider_id, False)
+        self._safe_refresh()
+
+    def _set_model(self, provider_id, value):
+        self.models[provider_id] = str(value or "")
+        try:
+            self.set_setting(MODELS_SETTING, self.models)
+        except Exception:
+            pass
+
+    def _open_key_url(self, url):
+        try:
+            self.api.getAndroid().openUrl(url)
+        except Exception as exc:
+            self.toast("Не удалось открыть ссылку: " + str(exc)[:80])
+
+    # ─────────────── автоскан моделей ───────────────
+
+    def _scan_models(self, provider_id):
+        if self.scan_busy.get(provider_id):
+            return
+        provider = PROVIDERS_BY_ID[provider_id]
+        key = str(self.key_edit.get(provider_id, self.keys.get(provider_id, ""))).strip()
+        if not key:
+            self.toast("Сначала введите и сохраните API-ключ")
+            return
+        self.scan_busy[provider_id] = True
+        self.scan_error[provider_id] = ""
+        self._safe_refresh()
+        threading.Thread(target=self._scan_worker, args=(provider_id, provider, key),
+                         daemon=True).start()
+
+    def _scan_worker(self, provider_id, provider, key):
+        try:
+            models = self._fetch_models(provider, key)
+            self.scanned_models[provider_id] = models
+            if not models:
+                self.scan_error[provider_id] = "Сервис не вернул ни одной модели"
+        except Exception as exc:
+            self.scan_error[provider_id] = _fmt_err(exc)
+        finally:
+            self.scan_busy[provider_id] = False
+            self._safe_refresh()
+
+    def _fetch_models(self, provider, key):
+        style = provider["style"]
+        models_url = provider.get("models_url")
+
+        if style == "gemini":
+            url = models_url + "?key=" + _url_quote(key) + "&pageSize=200"
+            req = urllib.request.Request(url, method="GET")
+            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            out = []
+            for m in data.get("models") or []:
+                methods = m.get("supportedGenerationMethods") or []
+                if methods and "generateContent" not in methods:
+                    continue
+                name = str(m.get("name") or "")
+                if name.startswith("models/"):
+                    name = name[len("models/"):]
+                if name:
+                    out.append(name)
+            return _rank_and_filter(out)
+
+        if style == "anthropic":
+            req = urllib.request.Request(
+                models_url, method="GET",
+                headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+            )
+            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            out = [str(m.get("id")) for m in (data.get("data") or []) if m.get("id")]
+            return _rank_and_filter(out)
+
+        # openai-совместимые
+        if not models_url:
+            raise RuntimeError("Этот сервис не поддерживает автоматический список моделей — впишите модель вручную")
+        req = urllib.request.Request(
+            models_url, method="GET",
+            headers={"Authorization": "Bearer " + key},
+        )
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        items = data.get("data") or data.get("models") or []
+        out = [str(m.get("id") or m.get("name")) for m in items if isinstance(m, dict) and (m.get("id") or m.get("name"))]
+        return _rank_and_filter(out)
+
+    # ─────────────── проверка модели реальным запросом ───────────────
+
+    def _verify_model(self, provider_id):
+        if self.verify_busy.get(provider_id):
+            return
+        key = str(self.key_edit.get(provider_id, self.keys.get(provider_id, ""))).strip()
+        if not key:
+            self.toast("Сначала введите и сохраните API-ключ")
+            return
+        model = self._model_for(provider_id)
+        self.verify_busy[provider_id] = True
+        self.verify_result[provider_id] = None
+        self._safe_refresh()
+        threading.Thread(target=self._verify_worker, args=(provider_id, key, model),
+                         daemon=True).start()
+
+    def _verify_worker(self, provider_id, key, model):
+        provider = PROVIDERS_BY_ID[provider_id]
+        try:
+            reply = self._call_api(provider, model, key, [{"role": "user", "text": "Привет! Ответь одним словом."}])
+            self.verify_result[provider_id] = {
+                "model": model, "ok": True,
+                "msg": (reply or "")[:120],
+            }
+        except Exception as exc:
+            self.verify_result[provider_id] = {
+                "model": model, "ok": False,
+                "msg": _fmt_err(exc),
+            }
+        finally:
+            self.verify_busy[provider_id] = False
+            self._safe_refresh()
+
+    def _model_for(self, provider_id):
+        provider = PROVIDERS_BY_ID[provider_id]
+        return self.models.get(provider_id) or provider["default_model"]
+
+    @staticmethod
+    def _mask_key(value):
+        value = str(value or "")
+        if len(value) <= 8:
+            return "•" * max(4, len(value))
+        return value[:4] + "…" + value[-4:]
+
+    # ─────────────── навигация / чат ───────────────
+
+    def _go(self, page):
+        self.page = page
+        self._safe_refresh()
+
+    def _select_provider(self, provider_id):
+        self.provider_id = provider_id
+        try:
+            self.set_setting("last_provider", provider_id)
+        except Exception:
+            pass
+        self.error = ""
+        self._safe_refresh()
+
+    def _set_input(self, value):
+        self.input_text = str(value or "")
+
+    def _set_system_prompt(self, value):
+        self.system_prompt = str(value or "")
+        try:
+            self.set_setting("system_prompt", self.system_prompt)
+        except Exception:
+            pass
+
+    def _clear_history(self):
+        conv = self._current_conv()
+        conv["messages"] = []
+        conv["updated"] = time.time()
+        self.error = ""
+        self._persist_conversations()
+        self._safe_refresh()
+
+    def _send(self):
+        if self.busy:
+            self.toast("Дождитесь ответа")
+            return
+        text = self.input_text.strip()
+        if not text:
+            return
+        provider_id = self.provider_id
+        key = str(self.keys.get(provider_id, "")).strip()
+        if not key:
+            self.error = "Сначала добавьте API-ключ для этого ИИ (вкладка «Ключи»)"
+            self.page = "keys"
+            self._safe_refresh()
+            return
+
+        conv = self._current_conv()
+        conv["messages"].append({"role": "user", "text": text, "ts": time.time()})
+        if not conv.get("title"):
+            conv["title"] = text[:40]
+        conv["updated"] = time.time()
+        self.input_text = ""
+        self.busy = True
+        self.error = ""
+        self._persist_conversations()
+        self._safe_refresh()
+
+        conv_id = conv["id"]
+        threading.Thread(target=self._worker, args=(conv_id, provider_id, key, list(conv["messages"])),
+                         daemon=True).start()
+
+    def _retry_last(self, *_a):
+        if self.busy:
+            self.toast("Дождитесь ответа")
+            return
+        conv = self._current_conv()
+        msgs = conv["messages"]
+        if not msgs:
+            return
+        if msgs[-1]["role"] == "assistant":
+            msgs.pop()
+        if not msgs or msgs[-1]["role"] != "user":
+            self.toast("Нечего повторять")
+            return
+        provider_id = self.provider_id
+        key = str(self.keys.get(provider_id, "")).strip()
+        if not key:
+            self.error = "Сначала добавьте API-ключ для этого ИИ (вкладка «Ключи»)"
+            self.page = "keys"
+            self._safe_refresh()
+            return
+        self.busy = True
+        self.error = ""
+        conv_id = conv["id"]
+        self._persist_conversations()
+        self._safe_refresh()
+        threading.Thread(target=self._worker, args=(conv_id, provider_id, key, list(msgs)),
+                         daemon=True).start()
+
+    def _worker(self, conv_id, provider_id, key, history_snapshot):
+        try:
+            provider = PROVIDERS_BY_ID[provider_id]
+            model = self._model_for(provider_id)
+            reply = self._call_api(provider, model, key, history_snapshot[-API_CONTEXT_MESSAGES:])
+            conv = self.conversations.get(conv_id)
+            if conv is not None:
+                conv["messages"].append({"role": "assistant", "text": reply, "ts": time.time()})
+                conv["updated"] = time.time()
+        except Exception as exc:
+            self.error = _fmt_err(exc)
+        finally:
+            self.busy = False
+            self._persist_conversations()
+            self._safe_refresh()
+
+    # ─────────────── вызовы API ───────────────
+
+    def _call_api(self, provider, model, key, history):
+        style = provider["style"]
+        if style == "openai":
+            return self._call_openai_style(provider, model, key, history)
+        if style == "anthropic":
+            return self._call_anthropic(provider, model, key, history)
+        if style == "gemini":
+            return self._call_gemini(provider, model, key, history)
+        raise RuntimeError("Неизвестный формат API")
+
+    def _call_openai_style(self, provider, model, key, history):
+        messages = []
+        if self.system_prompt.strip():
+            messages.append({"role": "system", "content": self.system_prompt.strip()})
+        for item in history:
+            role = "assistant" if item["role"] == "assistant" else "user"
+            messages.append({"role": role, "content": item["text"]})
+
+        payload = json.dumps({
+            "model": model,
+            "messages": messages,
+            "temperature": 0.7,
+        }).encode("utf-8")
+
+        req = urllib.request.Request(
+            provider["base_url"],
+            data=payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + key,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError("Пустой ответ от сервера")
+        message = choices[0].get("message") or {}
+        content = message.get("content") or ""
+        if not content:
+            raise RuntimeError("Пустой ответ от модели")
+        return str(content).strip()
+
+    def _call_anthropic(self, provider, model, key, history):
+        messages = []
+        for item in history:
+            role = "assistant" if item["role"] == "assistant" else "user"
+            messages.append({"role": role, "content": item["text"]})
+
+        body = {
+            "model": model,
+            "max_tokens": 1024,
+            "messages": messages,
+        }
+        if self.system_prompt.strip():
+            body["system"] = self.system_prompt.strip()
+
+        payload = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            provider["base_url"],
+            data=payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "x-api-key": key,
+                "anthropic-version": "2023-06-01",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        content_blocks = data.get("content") or []
+        text_parts = [b.get("text", "") for b in content_blocks if isinstance(b, dict)]
+        text = "".join(text_parts).strip()
+        if not text:
+            raise RuntimeError("Пустой ответ от модели")
+        return text
+
+    def _call_gemini(self, provider, model, key, history):
+        contents = []
+        for item in history:
+            role = "model" if item["role"] == "assistant" else "user"
+            contents.append({"role": role, "parts": [{"text": item["text"]}]})
+
+        body = {"contents": contents}
+        if self.system_prompt.strip():
+            body["systemInstruction"] = {"parts": [{"text": self.system_prompt.strip()}]}
+
+        url = provider["base_url"].format(model=model) + "?key=" + _url_quote(key)
+
+        payload = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        candidates = data.get("candidates") or []
+        if not candidates:
+            feedback = data.get("promptFeedback") or {}
+            raise RuntimeError("Нет ответа. " + str(feedback)[:150])
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+        if not text:
+            raise RuntimeError("Пустой ответ от модели")
+        return text
+
+    # ─────────────── UI ───────────────
+
+    def _tabs_row(self, ui):
+        tabs = [
+            ("chat", "💬 Чат"),
+            ("history", "📜 История"),
+            ("keys", "🔑 Ключи"),
+            ("help", "ℹ️ Помощь"),
+        ]
+        return ui.lazy_row([
+            ui.chip(label, selected=(self.page == key), on_click=lambda *_a, k=key: self._go(k))
+            for key, label in tabs
+        ], spacing=6)
+
+    def _provider_chips(self, ui):
+        return ui.lazy_row([
+            ui.chip(
+                p["icon"] + " " + p["name"],
+                selected=(self.provider_id == p["id"]),
+                on_click=lambda *_a, pid=p["id"]: self._select_provider(pid),
+            )
+            for p in PROVIDERS
+        ], spacing=6)
+
+    def _chat_ui(self, ui):
+        provider = PROVIDERS_BY_ID[self.provider_id]
+        has_key = bool(str(self.keys.get(self.provider_id, "")).strip())
+        conv = self._current_conv()
+        history = conv["messages"]
+        vres = self.verify_result.get(self.provider_id)
+        verified_badge = ""
+        if vres and vres.get("model") == self._model_for(self.provider_id):
+            verified_badge = "  ✅ проверено" if vres["ok"] else "  ❌ не отвечает"
+
+        children = [
+            self._provider_chips(ui),
+            ui.card([
+                ui.text(provider["icon"] + "  " + provider["name"], "titleMedium"),
+                ui.text(
+                    "Модель: " + self._model_for(self.provider_id) + verified_badge,
+                    "bodySmall", color="secondary",
+                ),
+                ui.text(
+                    "🔑 Ключ добавлен" if has_key else "⚠️ Ключ не добавлен — откройте «Ключи»",
+                    "bodySmall", color="success" if has_key else "warning",
+                ),
+            ], padding=12),
+            ui.text_field(
+                value=conv.get("title", ""),
+                on_change=lambda v: self._set_title(v),
+                label="Название чата (необязательно)",
+            ),
+            ui.lazy_row([
+                ui.button("➕ Новый чат", lambda *_a: self._start_new_chat(), style="tonal"),
+                ui.button("🔁 Повторить", lambda *_a: self._retry_last(),
+                          enabled=(not self.busy and bool(history)), style="tonal"),
+                ui.button("📜 Все чаты", lambda *_a: self._go("history"), style="text"),
+            ], spacing=8),
+            ui.divider(),
+        ]
+
+        if not history:
+            children.append(ui.card([
+                ui.text("Пусто. Напишите сообщение ниже, чтобы начать диалог 💬",
+                        "bodyMedium", color="secondary"),
+            ], padding=16))
+        else:
+            for item in history[-MAX_HISTORY:]:
+                is_user = item["role"] == "user"
+                sender = "🧑 Вы" if is_user else provider["icon"] + " " + provider["name"]
+                ts_txt = self._format_ts(item.get("ts", 0))
+                children.append(ui.card([
+                    ui.text(sender + ("   ·  " + ts_txt if ts_txt else ""),
+                            "labelSmall", color="secondary" if is_user else "primary"),
+                    ui.text(item["text"], "bodyMedium"),
+                    ui.row([
+                        ui.icon_button("content_copy",
+                                       on_click=lambda *_a, t=item["text"]: self._copy_text(t)),
+                    ], spacing=4, fill_max_width=False),
+                ], padding=10))
+
+        if self.busy:
+            children.append(ui.card([
+                ui.circular_progress(),
+                ui.text("Ожидание ответа…", "bodySmall", color="secondary"),
+            ], padding=12))
+
+        if self.error:
+            children.append(ui.card([
+                ui.text("Ошибка: " + self.error, "bodySmall", color="error"),
+            ], padding=12))
+
+        children.append(ui.divider())
+        children.append(ui.text_field(
+            value=self.input_text,
+            on_change=lambda v: self._set_input(v),
+            label="Сообщение",
+        ))
+        children.append(ui.row([
+            ui.button("Отправить", lambda *_a: self._send(),
+                      enabled=not self.busy, style="filled"),
+            ui.button("Очистить диалог", lambda *_a: self._clear_history(),
+                      enabled=not self.busy, style="text"),
+        ], spacing=8))
+
+        children.append(ui.card([
+            ui.text("⚙️ Системный промпт (общий для всех ИИ)", "labelSmall",
+                    color="secondary"),
+            ui.text_field(value=self.system_prompt,
+                          on_change=lambda v: self._set_system_prompt(v),
+                          label="Например: отвечай кратко и по-русски"),
+        ], padding=12))
+
+        return children
+
+    def _history_ui(self, ui):
+        convs = sorted(self.conversations.values(), key=lambda c: c.get("updated", 0), reverse=True)
+
+        children = [ui.card([
+            ui.text("📜 ИСТОРИЯ ЧАТОВ", "labelSmall", color="secondary"),
+            ui.text(
+                "Все переписки сохраняются автоматически и остаются даже после "
+                "перезапуска приложения.",
+                "bodySmall", color="secondary"),
+        ], padding=12)]
+
+        if not convs:
+            children.append(ui.card([
+                ui.text("Пока нет сохранённых чатов. Начните диалог во вкладке «Чат».",
+                        "bodyMedium", color="muted"),
+            ], padding=16))
+            return children
+
+        for conv in convs:
+            provider = PROVIDERS_BY_ID.get(conv.get("provider_id"), {})
+            title = conv.get("title") or "Без названия"
+            count = len(conv.get("messages") or [])
+            ts_txt = self._format_ts(conv.get("updated", 0))
+            is_active = conv["id"] == self.active_conv.get(conv.get("provider_id"))
+            subtitle = "%s · %d сообщ. · %s" % (
+                provider.get("name", conv.get("provider_id", "?")), count, ts_txt,
+            )
+            if is_active:
+                subtitle += "  •  текущий"
+            children.append(ui.card([
+                ui.function_row(
+                    title=(provider.get("icon", "🤖") + " " + title)[:70],
+                    description=subtitle,
+                    icon="chat",
+                    on_click=lambda *_a, cid=conv["id"]: self._open_conversation(cid),
+                ),
+                ui.row([
+                    ui.icon_button("delete",
+                                   on_click=lambda *_a, cid=conv["id"]: self._delete_conversation(cid)),
+                ], spacing=4, fill_max_width=False),
+            ], padding=8))
+
+        return children
+
+    def _keys_ui(self, ui):
+        children = [ui.card([
+            ui.text("🔑 КЛЮЧИ API", "labelSmall", color="secondary"),
+            ui.text(
+                "Ключи хранятся только на этом устройстве, в настройках плагина. "
+                "Ничего никуда не отправляется, кроме официального API выбранного сервиса.",
+                "bodySmall", color="secondary"),
+        ], padding=12)]
+
+        for provider in PROVIDERS:
+            pid = provider["id"]
+            saved = str(self.keys.get(pid, "")).strip()
+            editing_value = self.key_edit.get(pid, saved)
+            shown_value = editing_value if self.show_key.get(pid, False) else (
+                self._mask_key(editing_value) if editing_value else ""
+            )
+
+            card_children = [
+                ui.text(provider["icon"] + "  " + provider["name"], "titleMedium"),
+                ui.text("✅ Ключ сохранён" if saved else "— ключ не задан",
+                        "bodySmall", color="success" if saved else "muted"),
+                ui.text_field(
+                    value=shown_value,
+                    on_change=lambda v, p=pid: self._set_key_edit(p, v),
+                    label="API ключ",
+                ),
+                ui.row([
+                    ui.icon_button(
+                        "visibility" if not self.show_key.get(pid, False) else "visibility_off",
+                        on_click=lambda *_a, p=pid: self._toggle_show_key(p),
+                    ),
+                    ui.button("Сохранить", lambda *_a, p=pid: self._save_key(p), style="filled"),
+                    ui.button("Удалить", lambda *_a, p=pid: self._clear_key(p), style="text"),
+                ], spacing=6),
+                ui.text_field(
+                    value=self.models.get(pid, provider["default_model"]),
+                    on_change=lambda v, p=pid: self._set_model(p, v),
+                    label="Модель (по умолчанию: " + provider["default_model"] + ")",
+                ),
+                ui.row([
+                    ui.button(
+                        "🔄 Сканирую…" if self.scan_busy.get(pid) else "🔄 Найти модели",
+                        lambda *_a, p=pid: self._scan_models(p),
+                        enabled=not self.scan_busy.get(pid, False),
+                        style="outlined",
+                    ),
+                    ui.button(
+                        "⏳ Проверка…" if self.verify_busy.get(pid) else "✅ Проверить модель",
+                        lambda *_a, p=pid: self._verify_model(p),
+                        enabled=not self.verify_busy.get(pid, False),
+                        style="outlined",
+                    ),
+                ], spacing=6),
+            ]
+
+            if self.scan_error.get(pid):
+                card_children.append(
+                    ui.text("Ошибка скана: " + self.scan_error[pid], "bodySmall", color="error")
+                )
+
+            vres = self.verify_result.get(pid)
+            if vres:
+                if vres["ok"]:
+                    card_children.append(ui.text(
+                        "✅ «%s» работает. Ответ: %s" % (vres["model"], vres["msg"]),
+                        "bodySmall", color="success",
+                    ))
+                else:
+                    card_children.append(ui.text(
+                        "❌ «%s» не отвечает: %s" % (vres["model"], vres["msg"]),
+                        "bodySmall", color="error",
+                    ))
+
+            found = self.scanned_models.get(pid) or []
+            if found:
+                current = self.models.get(pid, provider["default_model"])
+                card_children.append(ui.text(
+                    "Найдено моделей: %d (нажмите, чтобы выбрать)" % len(found),
+                    "bodySmall", color="secondary",
+                ))
+                card_children.append(ui.lazy_row([
+                    ui.chip(m, selected=(m == current),
+                            on_click=lambda *_a, p=pid, model=m: self._set_model(p, model))
+                    for m in found[:60]
+                ], spacing=6))
+
+            card_children += [
+                ui.divider(),
+                ui.text("Как получить ключ:", "labelSmall", color="secondary"),
+                ui.text(provider["guide"], "bodySmall", color="muted"),
+                ui.button(
+                    "🔗 Открыть сайт: " + provider["key_url"],
+                    lambda *_a, u=provider["key_url"]: self._open_key_url(u),
+                    style="tonal",
+                ),
+            ]
+            children.append(ui.card(card_children, padding=14))
+
+        return children
+
+    def _help_ui(self, ui):
+        return [
+            ui.card([
+                ui.text("ℹ️ О ПЛАГИНЕ", "labelSmall", color="secondary"),
+                ui.text(
+                    "Этот плагин позволяет общаться с разными ИИ-сервисами, используя "
+                    "ваши собственные бесплатные или платные API-ключи. Каждый сервис "
+                    "выставляет счёт (если платный) напрямую вам — плагин ничего не "
+                    "продаёт и не хранит ключи где-либо, кроме вашего устройства.",
+                    "bodyMedium", color="secondary"),
+            ], padding=16),
+            ui.card([
+                ui.text("ШАГИ", "labelSmall", color="secondary"),
+                ui.text(
+                    "1. Откройте вкладку «Ключи».\n"
+                    "2. Нажмите кнопку-ссылку рядом с нужным ИИ, чтобы открыть сайт.\n"
+                    "3. Зарегистрируйтесь и создайте ключ по инструкции под полем ввода.\n"
+                    "4. Вставьте ключ в поле и нажмите «Сохранить».\n"
+                    "5. Перейдите во вкладку «Чат», выберите сервис и пишите сообщения.",
+                    "bodyMedium", color="secondary"),
+            ], padding=16),
+            ui.card([
+                ui.text("📜 ИСТОРИЯ ЧАТОВ", "labelSmall", color="secondary"),
+                ui.text(
+                    "Каждый диалог сохраняется автоматически и переживает перезапуск. "
+                    "«➕ Новый чат» начинает отдельную переписку, не стирая старую — все "
+                    "прошлые чаты доступны во вкладке «📜 История» (можно открыть заново "
+                    "или удалить). «🔁 Повторить» перегенерирует последний ответ ИИ.",
+                    "bodyMedium", color="secondary"),
+            ], padding=16),
+            ui.card([
+                ui.text("ПОДДЕРЖИВАЕМЫЕ СЕРВИСЫ", "labelSmall", color="secondary"),
+                ui.text(
+                    ", ".join(p["name"] for p in PROVIDERS),
+                    "bodySmall", color="muted"),
+            ], padding=16),
+        ]
+
+    def screen_main(self, ui, api, state):
+        try:
+            self.api = api
+            if not self._ready:
+                return ui.scaffold(
+                    title="Multi AI Assistant",
+                    content=ui.text(self.error or "Загрузка…", "bodyMedium"))
+
+            renderers = {
+                "chat": self._chat_ui,
+                "history": self._history_ui,
+                "keys": self._keys_ui,
+                "help": self._help_ui,
+            }
+            renderer = renderers.get(self.page, self._chat_ui)
+
+            body = [self._tabs_row(ui)] + renderer(ui) + [ui.spacer(height=60)]
+
+            return ui.scaffold(
+                title="Multi AI Assistant",
+                content=ui.lazy_column(body, padding=16, spacing=10, fill_max_size=True),
+            )
+        except Exception as exc:
+            return ui.scaffold(
+                title="Ошибка",
+                content=ui.column([
+                    ui.text("Сбой интерфейса", "titleMedium", color="error"),
+                    ui.text(str(exc)[:300], "bodySmall", color="muted"),
+                    ui.button("На главную", lambda *_a: self._go("chat"), style="tonal"),
+                ], padding=16, spacing=8),
+            )
+
+
+def _url_quote(value):
+    try:
+        import urllib.parse as _p
+        return _p.quote(str(value), safe="")
+    except Exception:
+        return str(value)

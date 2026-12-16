@@ -1,0 +1,516 @@
+__id__ = "metal_detector"
+__name__ = "Metal Detector"
+__version__ = "1.0.0"
+__author__ = "Dolphy User"
+__icon__ = "rounded:radar"
+__description__ = "Magnetometer-based metal detector with calibration, signal graph, sound and vibration"
+__permissions__ = ["sensors", "vibrate", "audio"]
+
+import json
+import math
+import time
+from collections import deque
+
+try:
+    from java import dynamic_proxy, jclass
+except Exception:
+    dynamic_proxy = None
+    jclass = None
+
+BLOCKS = "▁▂▃▄▅▆▇█"
+MAGNETIC_FIELD = 2
+CAL_SAMPLES = 20
+UI_INTERVAL = 0.14
+DEAD_ZONE = 0.8
+HISTORY_SIZE = 32
+
+
+def make_function_proxy(handler):
+    Function1 = jclass("kotlin.jvm.functions.Function1")
+
+    class Proxy(dynamic_proxy(Function1)):
+        def __init__(self, fn):
+            super().__init__()
+            self.fn = fn
+
+        def invoke(self, value):
+            try:
+                self.fn(value)
+            except Exception:
+                pass
+            try:
+                return jclass("kotlin.Unit").INSTANCE
+            except Exception:
+                return None
+
+    return Proxy(handler)
+
+
+def make_sensor_listener(handler):
+    Listener = jclass("android.hardware.SensorEventListener")
+
+    class SensorProxy(dynamic_proxy(Listener)):
+        def __init__(self, fn):
+            super().__init__()
+            self.fn = fn
+
+        def onSensorChanged(self, event):
+            try:
+                self.fn(event)
+            except Exception:
+                pass
+
+        def onAccuracyChanged(self, sensor, accuracy):
+            pass
+
+    return SensorProxy(handler)
+
+
+class MetalDetector(BasePlugin):
+    def _ensure(self):
+        if getattr(self, "_ready", False):
+            return
+        self._ready = True
+        self.sensor_id = None
+        self.proxy = None
+        self.listener = None
+        self.manager = None
+        self.running = False
+        self.calibrating = False
+        self.calib_buf = []
+        self.baseline = None
+        self.smooth = None
+        self.magnitude = 0.0
+        self.delta = 0.0
+        self.level = 0.0
+        self.peak = 0.0
+        self.samples = 0
+        self.error = ""
+        self.history = deque([0] * HISTORY_SIZE, maxlen=HISTORY_SIZE)
+        self.last_ui = 0.0
+        self.last_beep = 0.0
+        self.last_vib = 0.0
+        self.sensitivity = int(self._num(self._setting("sensitivity", 5), 5))
+        self.sensitivity = max(1, min(10, self.sensitivity))
+        self.use_sound = bool(self._setting("sound", True))
+        self.use_vibrate = bool(self._setting("vibrate", True))
+
+    def _setting(self, key, default):
+        try:
+            value = self.get_setting(key, default)
+            return default if value is None else value
+        except Exception:
+            return default
+
+    def _save(self, key, value):
+        try:
+            self.set_setting(key, value)
+        except Exception:
+            pass
+
+    def _num(self, value, default=0.0):
+        try:
+            result = float(value)
+            if math.isfinite(result):
+                return result
+        except Exception:
+            pass
+        return default
+
+    def on_plugin_load(self):
+        self._ensure()
+        self.add_module(
+            title="Metal Detector",
+            description="Detect metal with the magnetic sensor",
+            icon="radar",
+            screen="main",
+            section="PLUGINS",
+        )
+
+    def on_plugin_unload(self):
+        self._shutdown()
+
+    def on_plugin_disable(self):
+        self._shutdown()
+
+    def _shutdown(self):
+        try:
+            self._ensure()
+            self.running = False
+            self.calibrating = False
+            android = self.api.getAndroid()
+            if self.manager is not None and self.listener is not None:
+                try:
+                    self.manager.unregisterListener(self.listener)
+                except Exception:
+                    pass
+            self.manager = None
+            self.listener = None
+            if self.sensor_id and self.sensor_id != "native":
+                try:
+                    android.sensorStop(self.sensor_id)
+                except Exception:
+                    pass
+            self.sensor_id = None
+            self.proxy = None
+            if self.sensor_id != "native":
+                try:
+                    android.sensorStopAll()
+                except Exception:
+                    pass
+            try:
+                android.audioStop()
+            except Exception:
+                pass
+            try:
+                android.vibrateCancel()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def start(self):
+        try:
+            self._ensure()
+            if self.running:
+                return
+            self.error = ""
+            sid = None
+            try:
+                self.proxy = make_function_proxy(self.on_sensor)
+                sid = self.api.getAndroid().sensorStart(MAGNETIC_FIELD, self.proxy)
+            except Exception as exc:
+                self.error = str(exc)
+                sid = None
+            if sid is not None and str(sid) != "":
+                self.sensor_id = str(sid)
+                self.running = True
+                self.error = ""
+                self._begin_calibration()
+            elif self._start_native():
+                self.sensor_id = "native"
+                self.running = True
+                self.error = ""
+                self._begin_calibration()
+            else:
+                if not self.error:
+                    self.error = "Magnetometer is not available on this device"
+                self.running = False
+        except Exception as exc:
+            self.error = str(exc)
+            self.running = False
+        self.refresh()
+
+    def _start_native(self):
+        try:
+            context = self.api.getContext()
+            manager = context.getSystemService("sensor")
+            sensor = manager.getDefaultSensor(MAGNETIC_FIELD)
+            if sensor is None:
+                self.error = "Magnetometer not found"
+                return False
+            self.listener = make_sensor_listener(self.on_native_event)
+            ok = manager.registerListener(self.listener, sensor, 2)
+            if ok:
+                self.manager = manager
+                return True
+            self.listener = None
+            self.error = "Failed to register the sensor"
+        except Exception as exc:
+            self.error = "Sensor failed to start: " + str(exc)
+            self.listener = None
+        return False
+
+    def on_native_event(self, event):
+        try:
+            raw = event.values
+            vals = [self._num(raw[0]), self._num(raw[1]), self._num(raw[2])]
+            self._process(vals)
+        except Exception:
+            pass
+
+    def stop(self):
+        self._shutdown()
+        try:
+            self.level = 0.0
+            self.delta = 0.0
+            self.history = deque([0] * HISTORY_SIZE, maxlen=HISTORY_SIZE)
+        except Exception:
+            pass
+        self.refresh()
+
+    def toggle(self):
+        self._ensure()
+        if self.running:
+            self.stop()
+        else:
+            self.start()
+
+    def calibrate(self):
+        try:
+            self._ensure()
+            if self.running:
+                self._begin_calibration()
+        except Exception:
+            pass
+        self.refresh()
+
+    def _begin_calibration(self):
+        self.calibrating = True
+        self.calib_buf = []
+        self.baseline = None
+        self.smooth = None
+        self.peak = 0.0
+        self.level = 0.0
+        self.delta = 0.0
+        self.history = deque([0] * HISTORY_SIZE, maxlen=HISTORY_SIZE)
+
+    def _parse(self, payload):
+        data = json.loads(str(payload))
+        values = None
+        if isinstance(data, dict):
+            for key in ("values", "value", "v", "data"):
+                found = data.get(key)
+                if isinstance(found, (list, tuple)):
+                    values = found
+                    break
+            if values is None and "x" in data:
+                values = [data.get("x"), data.get("y", 0), data.get("z", 0)]
+        elif isinstance(data, (list, tuple)):
+            values = data
+        if not values:
+            return None
+        nums = [self._num(v, 0.0) for v in list(values)[:3]]
+        while len(nums) < 3:
+            nums.append(0.0)
+        return nums
+
+    def on_sensor(self, payload):
+        try:
+            vals = self._parse(payload)
+            if vals is not None:
+                self._process(vals)
+        except Exception:
+            pass
+
+    def _process(self, vals):
+        try:
+            if not getattr(self, "running", False):
+                return
+            mag = math.sqrt(vals[0] ** 2 + vals[1] ** 2 + vals[2] ** 2)
+            if not math.isfinite(mag) or mag <= 0:
+                return
+            self.samples += 1
+            self.magnitude = mag
+            if self.smooth is None:
+                self.smooth = mag
+            else:
+                self.smooth = self.smooth * 0.65 + mag * 0.35
+
+            if self.calibrating:
+                self.calib_buf.append(self.smooth)
+                if len(self.calib_buf) >= CAL_SAMPLES:
+                    self.baseline = sum(self.calib_buf) / len(self.calib_buf)
+                    self.calibrating = False
+                    self.calib_buf = []
+                self._tick(force=not self.calibrating)
+                return
+
+            if self.baseline is None:
+                self._begin_calibration()
+                return
+
+            diff = abs(self.smooth - self.baseline)
+            self.delta = diff
+            effective = max(0.0, diff - DEAD_ZONE)
+            full_scale = 100.0 / max(1, self.sensitivity)
+            self.level = max(0.0, min(100.0, effective / full_scale * 100.0))
+            if self.level > self.peak:
+                self.peak = self.level
+            if self.level < 6:
+                self.baseline += (self.smooth - self.baseline) * 0.01
+            self.history.append(int(self.level))
+            self._alert()
+            self._tick()
+        except Exception:
+            pass
+
+    def _tick(self, force=False):
+        now = time.monotonic()
+        if force or now - self.last_ui >= UI_INTERVAL:
+            self.last_ui = now
+            try:
+                self.refresh()
+            except Exception:
+                pass
+
+    def _alert(self):
+        level = self.level
+        if level < 12:
+            return
+        now = time.monotonic()
+        interval = 0.85 - 0.75 * (level / 100.0)
+        try:
+            android = self.api.getAndroid()
+            if self.use_sound and now - self.last_beep >= interval:
+                self.last_beep = now
+                android.audioTone(24, 60)
+            if self.use_vibrate and now - self.last_vib >= max(0.2, interval):
+                self.last_vib = now
+                android.vibrate(25)
+        except Exception:
+            pass
+
+    def set_sensitivity(self, value):
+        try:
+            self.sensitivity = max(1, min(10, int(round(self._num(value, 5)))))
+            self._save("sensitivity", self.sensitivity)
+        except Exception:
+            pass
+
+    def set_sound(self, value):
+        self._ensure()
+        self.use_sound = bool(value)
+        self._save("sound", self.use_sound)
+        self.refresh()
+
+    def set_vibrate(self, value):
+        self._ensure()
+        self.use_vibrate = bool(value)
+        self._save("vibrate", self.use_vibrate)
+        self.refresh()
+
+    def _status(self):
+        if not self.running:
+            return "Ready to use", "muted", "Press Start to activate the sensor"
+        if self.calibrating:
+            pct = int(min(100, len(self.calib_buf) * 100 / CAL_SAMPLES))
+            return "Calibrating " + str(pct) + "%", "warning", "Hold the phone still, away from metal"
+        level = self.level
+        if level < 10:
+            return "No metal detected", "success", "Area is clear, move the phone slowly"
+        if level < 35:
+            return "Weak signal", "warning", "Small magnetic disturbance"
+        if level < 65:
+            return "Metal detected", "warning", "Move closer to the source"
+        return "Metal very close", "error", "Strong signal"
+
+    def _spark(self):
+        out = []
+        for item in list(self.history):
+            idx = int(max(0, min(100, item)) / 100.0 * (len(BLOCKS) - 1))
+            out.append(BLOCKS[idx])
+        return "".join(out)
+
+    def screen_main(self, ui, api, state):
+        try:
+            self._ensure()
+            return self._build(ui)
+        except Exception as exc:
+            return ui.scaffold(
+                title="Metal Detector",
+                content=ui.column(
+                    [
+                        ui.card(
+                            [
+                                ui.text("Display error", "titleMedium", "error"),
+                                ui.text(str(exc), "bodySmall", "muted"),
+                                ui.button("Try again", self.refresh),
+                            ]
+                        )
+                    ],
+                    padding=16,
+                    spacing=12,
+                ),
+            )
+
+    def _build(self, ui):
+        title, color, hint = self._status()
+        if self.calibrating or not self.running:
+            big = "--"
+            progress = 0.0
+        else:
+            big = str(int(self.level)) + "%"
+            progress = self.level / 100.0
+
+        hero = [
+            ui.row(
+                [
+                    ui.icon("radar", 28, color),
+                    ui.text(title, "titleLarge", color),
+                ],
+                spacing=10,
+            ),
+            ui.text(big, "headlineLarge", color),
+            ui.linear_progress(progress),
+            ui.text(self._spark(), "titleMedium", color),
+            ui.text(hint, "bodySmall", "muted"),
+        ]
+
+        base_txt = "-" if self.baseline is None else "{:.1f} µT".format(self.baseline)
+        readings = ui.segmented_list(
+            [
+                ui.settings_row(title="Field strength", subtitle="{:.1f} µT".format(self.magnitude), icon="explore"),
+                ui.settings_row(title="Baseline", subtitle=base_txt, icon="straighten"),
+                ui.settings_row(title="Difference", subtitle="{:.1f} µT".format(self.delta), icon="swap_vert"),
+                ui.settings_row(title="Peak signal", subtitle="{:.0f}%".format(self.peak), icon="trending_up"),
+            ],
+            spacing=4,
+        )
+
+        controls = ui.column(
+            [
+                ui.button(
+                    "Stop" if self.running else "Start",
+                    self.toggle,
+                    fill_max_width=True,
+                ),
+                ui.button(
+                    "Recalibrate",
+                    self.calibrate,
+                    style="tonal",
+                    enabled=self.running,
+                    fill_max_width=True,
+                ),
+            ],
+            spacing=8,
+        )
+
+        settings = ui.card(
+            [
+                ui.slider(
+                    self.sensitivity,
+                    self.set_sensitivity,
+                    1,
+                    10,
+                    "Sensitivity: " + str(self.sensitivity),
+                    9,
+                ),
+                ui.switch(self.use_sound, self.set_sound, "Beep sound", "Beeps faster as metal gets closer"),
+                ui.switch(self.use_vibrate, self.set_vibrate, "Vibration", "Vibrate when metal is detected"),
+            ],
+            padding=16,
+        )
+
+        children = [ui.card(hero, padding=20), controls]
+        if self.error:
+            children.append(ui.card([ui.text(self.error, "bodyMedium", "error")]))
+        children.append(readings)
+        children.append(settings)
+        children.append(
+            ui.card(
+                [
+                    ui.text("Usage tips", "titleSmall"),
+                    ui.text(
+                        "Calibrate first in a metal-free spot. Move the phone slowly and bring the top of the phone close to the object. The sensor only reacts to magnetic metals such as iron and steel, not gold, silver or aluminum.",
+                        "bodySmall",
+                        "muted",
+                    ),
+                ]
+            )
+        )
+
+        return ui.scaffold(
+            title="Metal Detector",
+            content=ui.lazy_column(children, padding=16, spacing=12),
+        )

@@ -1,0 +1,16 @@
+REM ASCII fish in notepad
+GUI r
+DELAY 500
+STRING notepad
+ENTER
+DELAY 800
+STRING ><(((o>
+ENTER
+STRING <o)))><
+ENTER
+STRING   ><(((@>
+ENTER
+STRING <@)))><
+ENTER
+STRING ><(((o>  fish fish fish  <o)))><
+ENTER

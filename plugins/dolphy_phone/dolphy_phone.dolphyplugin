@@ -1,0 +1,411 @@
+__id__ = "dolphy_phone"
+__name__ = "Dolphy Phone"
+__version__ = "1.1.0"
+__author__ = "Create Plugin Dolphy"
+__icon__ = "rounded:smartphone"
+__description__ = "Телефон-игрушка внутри Dolphy"
+__permissions__ = ["files"]
+
+import json
+import time
+
+
+class DolphyPhone(BasePlugin):
+    def on_plugin_load(self):
+        self.add_module(title="Dolphy Phone", description="Телефон внутри Dolphy", icon="smartphone", screen="home", section="PLUGINS", order=7)
+
+    def on_setting_changed(self, payload):
+        self.refresh()
+
+    def get_list(self, key):
+        raw = self.get_setting(key, None)
+        if raw is None:
+            self.set_setting(key, [])
+            return []
+        if isinstance(raw, str):
+            try:
+                return json.loads(raw)
+            except Exception:
+                return []
+        return raw
+
+    def save_list(self, key, value):
+        self.set_setting(key, value)
+
+    def status_bar(self, ui):
+        try:
+            battery = json.loads(str(self.api.getAndroid().batteryJson()))
+            level = battery.get("level", "?")
+        except Exception:
+            level = "?"
+        clock = time.strftime("%H:%M")
+        return ui.card([ui.row([ui.text(clock, "titleMedium"), ui.text("{}%".format(level), "titleMedium", "muted")], spacing=12, fill_max_width=True)], padding=10)
+
+    def app_icon(self, ui, title, icon, screen, tint=None):
+        return ui.card([ui.column([ui.icon(icon, size=36, tint=tint or "primary"), ui.text(title, "labelLarge")], spacing=6, padding=4)], padding=12, on_click=(lambda s=screen: self.navigate(s)))
+
+    def screen_home(self, ui, api, state):
+        apps = [
+            ("База", "contacts", "contacts", "primary"),
+            ("Сообщения", "chat", "messages", "primary"),
+            ("Заметки", "sticky_note_2", "notes", "warning"),
+            ("Камера", "photo_camera", "camera", "orange"),
+            ("Галерея", "photo_library", "gallery", "warning"),
+            ("Часы", "schedule", "clock", "primary"),
+            ("Калькулятор", "calculate", "calculator", "green"),
+            ("Настройки", "settings", "phone_settings", "muted"),
+        ]
+        cards = [self.app_icon(ui, t, i, s, c) for t, i, s, c in apps]
+        rows = [ui.row(cards[k:k+3], spacing=8, fill_max_width=True) for k in range(0, len(cards), 3)]
+        children = []
+        if self.get_setting("show_status", True):
+            children.append(self.status_bar(ui))
+        children.append(ui.card([ui.column([ui.icon("smartphone", size=28), ui.text(self.get_setting("phone_name", "Dolphy Phone"), "titleMedium")], spacing=4)], padding=12))
+        children.append(ui.column(rows, spacing=8, padding=0))
+        return ui.scaffold(title="Домой", content=ui.column(children, padding=16, spacing=12))
+
+    def screen_contacts(self, ui, api, state):
+        query = str(self.get_setting("contact_search", "")).lower()
+        contacts = self.get_list("contacts")
+        rows = []
+        for index, contact in enumerate(contacts):
+            haystack = " ".join([str(contact.get("name", "")), str(contact.get("number", "")), str(contact.get("email", "")), str(contact.get("group", ""))]).lower()
+            if query and query not in haystack:
+                continue
+            subtitle = " • ".join([x for x in [contact.get("number", ""), contact.get("email", ""), contact.get("group", "")] if x])
+            rows.append(ui.function_row(title=contact.get("name", "Без имени"), description=subtitle or "—", icon="person", on_click=(lambda i=index: self.open_contact(i))))
+        if not rows:
+            rows.append(ui.card([ui.text("Контактов нет", "titleMedium")]))
+        return ui.scaffold(title="База контактов", content=ui.column([
+            ui.text_field(self.get_setting("contact_search", ""), self.on_contact_search, label="Поиск", single_line=True),
+            ui.card(rows, padding=8),
+            ui.button("Добавить контакт", lambda: self.navigate("new_contact"), fill_max_width=True),
+            ui.button("Домой", lambda: self.navigate("home"), style="tonal", fill_max_width=True),
+        ], padding=16, spacing=12))
+
+    def on_contact_search(self, value):
+        self.set_setting("contact_search", str(value))
+        self.refresh()
+
+    def open_contact(self, index):
+        self.set_setting("contact_index", index)
+        self.navigate("contact_detail")
+
+    def screen_contact_detail(self, ui, api, state):
+        index = int(self.get_setting("contact_index", 0))
+        contacts = self.get_list("contacts")
+        if index < 0 or index >= len(contacts):
+            return ui.scaffold(title="Контакт", content=ui.text("Не найден"))
+        c = contacts[index]
+        rows = [
+            ui.function_row("Имя", c.get("name", "—"), "person"),
+            ui.function_row("Номер", c.get("number", "—"), "phone"),
+            ui.function_row("Email", c.get("email", "—"), "email"),
+            ui.function_row("Группа", c.get("group", "—"), "group"),
+            ui.function_row("Заметка", c.get("note", "—"), "notes"),
+        ]
+        return ui.scaffold(title=c.get("name", "Контакт"), content=ui.column([
+            ui.card(rows, padding=8),
+            ui.button("Редактировать", lambda: self.navigate("edit_contact"), fill_max_width=True),
+            ui.button("Удалить", lambda: self.delete_contact(index), style="tonal", fill_max_width=True),
+            ui.button("Назад", lambda: self.navigate("contacts"), style="tonal", fill_max_width=True),
+        ], padding=16, spacing=12))
+
+    def delete_contact(self, index):
+        contacts = self.get_list("contacts")
+        if 0 <= index < len(contacts):
+            contacts.pop(index)
+            self.save_list("contacts", contacts)
+            self.toast("Удалено")
+            self.navigate("contacts")
+
+    def screen_new_contact(self, ui, api, state):
+        return ui.scaffold(title="Новый контакт", content=ui.column([
+            ui.text_field(self.get_setting("draft_contact_name", ""), self.on_contact_name, label="Имя", single_line=True),
+            ui.text_field(self.get_setting("draft_contact_number", ""), self.on_contact_number, label="Номер", single_line=True),
+            ui.text_field(self.get_setting("draft_contact_email", ""), self.on_contact_email, label="Email", single_line=True),
+            ui.text_field(self.get_setting("draft_contact_group", ""), self.on_contact_group, label="Группа", single_line=True),
+            ui.text_field(self.get_setting("draft_contact_note", ""), self.on_contact_note, label="Заметка", single_line=False),
+            ui.button("Сохранить", self.save_contact, fill_max_width=True),
+            ui.button("Назад", lambda: self.navigate("contacts"), style="tonal", fill_max_width=True),
+        ], padding=16, spacing=12))
+
+    def on_contact_name(self, value): self.set_setting("draft_contact_name", str(value))
+    def on_contact_number(self, value): self.set_setting("draft_contact_number", str(value))
+    def on_contact_email(self, value): self.set_setting("draft_contact_email", str(value))
+    def on_contact_group(self, value): self.set_setting("draft_contact_group", str(value))
+    def on_contact_note(self, value): self.set_setting("draft_contact_note", str(value))
+
+    def save_contact(self):
+        name = str(self.get_setting("draft_contact_name", "")).strip()
+        if not name:
+            self.toast("Введите имя")
+            return
+        contacts = self.get_list("contacts")
+        contacts.append({
+            "name": name,
+            "number": str(self.get_setting("draft_contact_number", "")).strip(),
+            "email": str(self.get_setting("draft_contact_email", "")).strip(),
+            "group": str(self.get_setting("draft_contact_group", "")).strip(),
+            "note": str(self.get_setting("draft_contact_note", "")).strip(),
+        })
+        self.save_list("contacts", contacts)
+        for key in ["draft_contact_name", "draft_contact_number", "draft_contact_email", "draft_contact_group", "draft_contact_note"]:
+            self.set_setting(key, "")
+        self.toast("Контакт сохранён")
+        self.navigate("contacts")
+def screen_edit_contact(self, ui, api, state):
+    index = int(self.get_setting("contact_index", 0))
+    contacts = self.get_list("contacts")
+    if index < 0 or index >= len(contacts):
+        return ui.scaffold(title="Контакт", content=ui.text("Не найден"))
+    c = contacts[index]
+    return ui.scaffold(title="Редактирование", content=ui.column([
+        ui.text_field(c.get("name", ""), self.on_edit_name, label="Имя", single_line=True),
+        ui.text_field(c.get("number", ""), self.on_edit_number, label="Номер", single_line=True),
+        ui.text_field(c.get("email", ""), self.on_edit_email, label="Email", single_line=True),
+        ui.text_field(c.get("group", ""), self.on_edit_group, label="Группа", single_line=True),
+        ui.text_field(c.get("note", ""), self.on_edit_note, label="Заметка", single_line=False),
+        ui.button("Сохранить", self.save_edit_contact, fill_max_width=True),
+        ui.button("Назад", lambda: self.navigate("contact_detail"), style="tonal", fill_max_width=True),
+    ], padding=16, spacing=12))
+
+def on_edit_name(self, value): self.set_setting("edit_name", str(value))
+def on_edit_number(self, value): self.set_setting("edit_number", str(value))
+def on_edit_email(self, value): self.set_setting("edit_email", str(value))
+def on_edit_group(self, value): self.set_setting("edit_group", str(value))
+def on_edit_note(self, value): self.set_setting("edit_note", str(value))
+
+def save_edit_contact(self):
+    index = int(self.get_setting("contact_index", 0))
+    contacts = self.get_list("contacts")
+    if 0 <= index < len(contacts):
+        contacts[index] = {
+            "name": str(self.get_setting("edit_name", contacts[index].get("name", ""))),
+            "number": str(self.get_setting("edit_number", contacts[index].get("number", ""))),
+            "email": str(self.get_setting("edit_email", contacts[index].get("email", ""))),
+            "group": str(self.get_setting("edit_group", contacts[index].get("group", ""))),
+            "note": str(self.get_setting("edit_note", contacts[index].get("note", ""))),
+        }
+        self.save_list("contacts", contacts)
+        self.toast("Сохранено")
+    self.navigate("contact_detail")
+
+def screen_notes(self, ui, api, state):
+    notes = self.get_list("notes")
+    rows = []
+    for index, note in enumerate(notes):
+        rows.append(ui.function_row(title=note.get("title", "Заметка"), description=note.get("text", ""), icon="sticky_note_2", on_click=(lambda i=index: self.delete_note(i))))
+    if not rows:
+        rows.append(ui.card([ui.text("Заметок нет", "titleMedium")]))
+    return ui.scaffold(title="Заметки", content=ui.column([
+        ui.card(rows, padding=8),
+        ui.button("Новая заметка", lambda: self.navigate("new_note"), fill_max_width=True),
+        ui.button("Домой", lambda: self.navigate("home"), style="tonal", fill_max_width=True),
+    ], padding=16, spacing=12))
+
+def screen_new_note(self, ui, api, state):
+    return ui.scaffold(title="Новая заметка", content=ui.column([
+        ui.text_field(self.get_setting("draft_note_title", ""), self.on_note_title, label="Заголовок", single_line=True),
+        ui.text_field(self.get_setting("draft_note_text", ""), self.on_note_text, label="Текст", single_line=False),
+        ui.button("Сохранить", self.save_note, fill_max_width=True),
+        ui.button("Назад", lambda: self.navigate("notes"), style="tonal", fill_max_width=True),
+    ], padding=16, spacing=12))
+
+def on_note_title(self, value): self.set_setting("draft_note_title", str(value))
+def on_note_text(self, value): self.set_setting("draft_note_text", str(value))
+
+def save_note(self):
+    title = str(self.get_setting("draft_note_title", "")).strip() or "Без названия"
+    text = str(self.get_setting("draft_note_text", "")).strip()
+    if not text:
+        self.toast("Введите текст")
+        return
+    notes = self.get_list("notes")
+    notes.append({"title": title, "text": text})
+    self.save_list("notes", notes)
+    self.set_setting("draft_note_title", "")
+    self.set_setting("draft_note_text", "")
+    self.toast("Сохранено")
+    self.navigate("notes")
+
+def delete_note(self, index):
+    notes = self.get_list("notes")
+    if 0 <= index < len(notes):
+        notes.pop(index)
+        self.save_list("notes", notes)
+        self.refresh()
+
+def screen_messages(self, ui, api, state):
+    messages = self.get_list("messages")
+    rows = []
+    for index, msg in enumerate(messages):
+        rows.append(ui.function_row(title=msg.get("to", "Кому"), description=msg.get("text", ""), icon="chat", on_click=(lambda i=index: self.delete_message(i))))
+    if not rows:
+        rows.append(ui.card([ui.text("Сообщений нет", "titleMedium")]))
+    return ui.scaffold(title="Сообщения", content=ui.column([
+        ui.card(rows, padding=8),
+        ui.button("Новое сообщение", lambda: self.navigate("new_message"), fill_max_width=True),
+        ui.button("Домой", lambda: self.navigate("home"), style="tonal", fill_max_width=True),
+    ], padding=16, spacing=12))
+
+def screen_new_message(self, ui, api, state):
+    return ui.scaffold(title="Новое сообщение", content=ui.column([
+        ui.text_field(self.get_setting("draft_msg_to", ""), self.on_msg_to, label="Кому", single_line=True),
+        ui.text_field(self.get_setting("draft_msg_text", ""), self.on_msg_text, label="Текст", single_line=False),
+        ui.button("Сохранить", self.save_message, fill_max_width=True),
+        ui.button("Назад", lambda: self.navigate("messages"), style="tonal", fill_max_width=True),
+    ], padding=16, spacing=12))
+
+def on_msg_to(self, value): self.set_setting("draft_msg_to", str(value))
+def on_msg_text(self, value): self.set_setting("draft_msg_text", str(value))
+
+def save_message(self):
+    to = str(self.get_setting("draft_msg_to", "")).strip()
+    text = str(self.get_setting("draft_msg_text", "")).strip()
+    if not to or not text:
+        self.toast("Заполните поля")
+        return
+    messages = self.get_list("messages")
+    messages.append({"to": to, "text": text})
+    self.save_list("messages", messages)
+    self.set_setting("draft_msg_to", "")
+    self.set_setting("draft_msg_text", "")
+    self.toast("Сохранено")
+    self.navigate("messages")
+
+def delete_message(self, index):
+    messages = self.get_list("messages")
+    if 0 <= index < len(messages):
+        messages.pop(index)
+        self.save_list("messages", messages)
+        self.refresh()
+
+def screen_camera(self, ui, api, state):
+    return ui.scaffold(title="Камера", content=ui.column([
+        ui.card([ui.icon("photo_camera", size=64, tint="primary"), ui.text("Системная камера", "titleMedium"), ui.text("Откроется приложение камеры Android", "bodySmall", "muted")], padding=16),
+        ui.button("Открыть камеру", self.open_camera, fill_max_width=True),
+        ui.button("Домой", lambda: self.navigate("home"), style="tonal", fill_max_width=True),
+    ], padding=16, spacing=12))
+
+def open_camera(self):
+    try:
+        ok = self.api.getAndroid().startActivity("android.media.action.IMAGE_CAPTURE", None, None)
+        if not ok:
+            self.toast("Камера не найдена")
+    except Exception as error:
+        self.toast("Ошибка: {}".format(error))
+
+def screen_gallery(self, ui, api, state):
+    try:
+        files = json.loads(str(self.api.getAndroid().filesList("")))
+    except Exception:
+        files = []
+    rows = []
+    for item in files:
+        name = item.get("name", "Файл") if isinstance(item, dict) else str(item)
+        path = item.get("path", name) if isinstance(item, dict) else name
+        if str(name).lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+            rows.append(ui.function_row(title=name, description=path, icon="image", on_click=(lambda p=path: self.preview_image(p))))
+    if not rows:
+        rows.append(ui.card([ui.text("Изображений нет", "titleMedium")]))
+    return ui.scaffold(title="Галерея", content=ui.column([
+        ui.card(rows, padding=8),
+        ui.button("Обновить", lambda: self.refresh(), style="tonal", fill_max_width=True),
+        ui.button("Домой", lambda: self.navigate("home"), style="tonal", fill_max_width=True),
+    ], padding=16, spacing=12))
+
+def preview_image(self, path):
+    self.set_setting("preview_path", path)
+    self.navigate("image_view")
+
+def screen_image_view(self, ui, api, state):
+    path = str(self.get_setting("preview_path", ""))
+    try:
+        data_uri = self.api.getAndroid().filesReadBase64(path)
+    except Exception:
+        data_uri = None
+    children = [ui.text(path, "titleSmall", "muted")]
+    if data_uri:
+        children.append(ui.image("data:image/jpeg;base64," + str(data_uri), scale="fit", fill_max_width=True))
+    else:
+        children.append(ui.text("Не удалось открыть", "bodyMedium", "error"))
+    children.append(ui.button("Назад", lambda: self.navigate("gallery"), style="tonal", fill_max_width=True))
+    return ui.scaffold(title="Просмотр", content=ui.column(children, padding=16, spacing=12))
+
+def screen_clock(self, ui, api, state):
+    clock = time.strftime("%H:%M:%S")
+    day = time.strftime("%d.%m.%Y")
+    return ui.scaffold(title="Часы", content=ui.column([
+        ui.card([ui.text(clock, "headlineLarge"), ui.text(day, "titleMedium", "muted")], padding=20),
+        ui.button("Открыть системные часы", self.open_system_clock, fill_max_width=True),
+        ui.button("Обновить", lambda: self.refresh(), style="tonal", fill_max_width=True),
+        ui.button("Домой", lambda: self.navigate("home"), style="tonal", fill_max_width=True),
+    ], padding=16, spacing=12))
+
+def open_system_clock(self):
+    try:
+        ok = self.api.getAndroid().startActivity("android.intent.action.SET_ALARM", None, None)
+        if not ok:
+            self.toast("Часы не найдены")
+    except Exception as error:
+        self.toast("Ошибка: {}".format(error))
+
+def screen_calculator(self, ui, api, state):
+    expression = str(self.get_setting("calc_expr", ""))
+    result = str(self.get_setting("calc_result", ""))
+    keys = ["7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "=", "+"]
+    buttons = [ui.card([ui.text(k, "titleLarge")], padding=12, on_click=(lambda kk=k: self.calc_press(kk))) for k in keys]
+    rows = [ui.row(buttons[i:i+4], spacing=8, fill_max_width=True) for i in range(0, len(buttons), 4)]
+    return ui.scaffold(title="Калькулятор", content=ui.column([
+        ui.card([ui.text(expression or "0", "titleMedium", "muted"), ui.text(result or "=", "headlineMedium")], padding=16),
+        ui.column(rows, spacing=8, padding=0),
+        ui.button("Очистить", self.calc_clear, style="tonal", fill_max_width=True),
+        ui.button("Домой", lambda: self.navigate("home"), style="tonal", fill_max_width=True),
+    ], padding=16, spacing=10))
+
+def calc_press(self, key):
+    expression = str(self.get_setting("calc_expr", ""))
+    if key == "=":
+        try:
+            result = str(eval(expression, {"__builtins__": {}}, {}))
+        except Exception:
+            result = "Ошибка"
+        self.set_setting("calc_result", result)
+    else:
+        self.set_setting("calc_expr", expression + key)
+    self.refresh()
+
+def calc_clear(self):
+    self.set_setting("calc_expr", "")
+    self.set_setting("calc_result", "")
+    self.refresh()
+
+def screen_phone_settings(self, ui, api, state):
+    return ui.scaffold(title="Настройки телефона", content=ui.column([
+        ui.text("Имя телефона", "titleMedium"),
+        ui.text_field(self.get_setting("phone_name", "Dolphy Phone"), self.on_phone_name, label="Имя", single_line=True),
+        ui.card([
+            ui.function_row("База контактов", "Управление", "contacts", on_click=lambda: self.navigate("contacts")),
+            ui.function_row("Заметки", "Управление", "sticky_note_2", on_click=lambda: self.navigate("notes")),
+            ui.function_row("Сообщения", "Управление", "chat", on_click=lambda: self.navigate("messages")),
+        ], padding=8),
+        ui.button("Сбросить всё", self.reset_all, style="tonal", fill_max_width=True),
+        ui.button("Домой", lambda: self.navigate("home"), style="tonal", fill_max_width=True),
+    ], padding=16, spacing=12))
+
+def on_phone_name(self, value):
+    self.set_setting("phone_name", str(value))
+    self.refresh()
+
+def reset_all(self):
+    for key in ["messages", "contacts", "notes"]:
+        self.set_setting(key, [])
+    self.toast("Всё сброшено")
+    self.refresh()
+
+def on_plugin_unload(self):
+    try:
+        self.api.getAndroid().release()
+    except Exception:
+        pass

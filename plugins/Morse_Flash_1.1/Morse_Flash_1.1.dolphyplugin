@@ -1,0 +1,211 @@
+__id__ = "morse_flash"
+__name__ = "Morse Flash"
+__version__ = "1.0.1"
+__author__ = "Luiz Otávio"
+__icon__ = "rounded:flashlight_on"
+__description__ = "Traduz texto para código Morse e transmite pela lanterna do aparelho."
+__permissions__ = ["camera"]
+
+import threading
+import time
+
+MORSE = {
+    "A": ".-", "B": "-...", "C": "-.-.", "D": "-..", "E": ".",
+    "F": "..-.", "G": "--.", "H": "....", "I": "..", "J": ".---",
+    "K": "-.-", "L": ".-..", "M": "--", "N": "-.", "O": "---",
+    "P": ".--.", "Q": "--.-", "R": ".-.", "S": "...", "T": "-",
+    "U": "..-", "V": "...-", "W": ".--", "X": "-..-", "Y": "-.--",
+    "Z": "--..", "0": "-----", "1": ".----", "2": "..---",
+    "3": "...--", "4": "....-", "5": ".....", "6": "-....",
+    "7": "--...", "8": "---..", "9": "----.",
+    ".": ".-.-.-", ",": "--..--", "?": "..--..", "!": "-.-.--",
+    "'": ".----.", '"': ".-..-.", ":": "---...", ";": "-.-.-.",
+    "=": "-...-", "+": ".-.-.", "-": "-....-", "/": "-..-.",
+    "(": "-.--.", ")": "-.--.-", "&": ".-...", "_": "..--.-",
+    "$": "...-..-", "@": ".--.-."
+}
+
+class MorseFlash(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.message = "SOS"
+        self.speed = 1.0
+        self.running = False
+        self.worker = None
+        self.camera_manager = None
+        self.camera_id = None
+        self.morse_text = self.translate(self.message)
+
+    def on_plugin_load(self):
+        self.add_module(
+            title="Morse Flash",
+            description="Texto para código Morse com transmissão pela lanterna",
+            icon="flashlight_on",
+            screen="main",
+            section="PLUGINS"
+        )
+
+    def translate(self, text):
+        parts = []
+        for char in str(text).upper():
+            if char == " ":
+                parts.append("/")
+            elif char in MORSE:
+                parts.append(MORSE[char])
+        return " ".join(parts)
+
+    def on_message_change(self, value):
+        self.message = str(value)
+        self.morse_text = self.translate(self.message)
+        self.refresh()
+
+    def on_speed_change(self, value):
+        self.speed = max(0.5, min(2.0, float(value)))
+        self.refresh()
+
+    def prepare_flashlight(self):
+        from java import jclass
+        Context = jclass("android.content.Context")
+        CameraCharacteristics = jclass("android.hardware.camera2.CameraCharacteristics")
+        context = self.api.getContext()
+        manager = context.getSystemService(Context.CAMERA_SERVICE)
+        if manager is None:
+            raise RuntimeError("Serviço de câmera indisponível.")
+        ids = manager.getCameraIdList()
+        for camera_id in ids:
+            characteristics = manager.getCameraCharacteristics(camera_id)
+            key = CameraCharacteristics.FLASH_INFO_AVAILABLE
+            available = characteristics.get(key)
+            if available is not None and bool(available):
+                self.camera_manager = manager
+                self.camera_id = str(camera_id)
+                return
+        raise RuntimeError("Nenhuma lanterna compatível foi encontrada.")
+
+    def set_flash(self, enabled):
+        if self.camera_manager is not None and self.camera_id is not None:
+            self.camera_manager.setTorchMode(self.camera_id, bool(enabled))
+
+    def wait_or_stop(self, duration):
+        end = time.time() + duration
+        while self.running and time.time() < end:
+            time.sleep(min(0.025, max(0.001, end - time.time())))
+        return self.running
+
+    def play(self):
+        if self.running:
+            self.toast("A transmissão já está em andamento.")
+            return
+        if not self.message.strip():
+            self.toast("Digite uma mensagem primeiro.")
+            return
+        pattern = self.translate(self.message)
+        if not pattern:
+            self.toast("Não há caracteres compatíveis com Morse.")
+            return
+        try:
+            self.prepare_flashlight()
+        except Exception as exc:
+            self.toast("Não foi possível acessar a lanterna: " + str(exc))
+            return
+        self.running = True
+        self.morse_text = pattern
+        self.refresh()
+        self.worker = threading.Thread(target=self.transmit, args=(pattern,), daemon=True)
+        self.worker.start()
+
+    def transmit(self, pattern):
+        dot = 0.18 / self.speed
+        try:
+            words = pattern.split(" / ")
+            for word_index, word in enumerate(words):
+                if not self.running:
+                    break
+                letters = word.split()
+                for letter_index, letter in enumerate(letters):
+                    if not self.running:
+                        break
+                    for symbol_index, symbol in enumerate(letter):
+                        if not self.running:
+                            break
+                        self.set_flash(True)
+                        duration = dot if symbol == "." else dot * 3
+                        if not self.wait_or_stop(duration):
+                            break
+                        self.set_flash(False)
+                        if symbol_index < len(letter) - 1:
+                            if not self.wait_or_stop(dot):
+                                break
+                    if not self.running:
+                        break
+                    if letter_index < len(letters) - 1:
+                        if not self.wait_or_stop(dot * 3):
+                            break
+                if self.running and word_index < len(words) - 1:
+                    if not self.wait_or_stop(dot * 7):
+                        break
+        except Exception as exc:
+            self.toast("Falha na transmissão: " + str(exc))
+        finally:
+            try:
+                self.set_flash(False)
+            except Exception:
+                pass
+            self.running = False
+            self.refresh()
+
+    def stop(self):
+        self.running = False
+        try:
+            self.set_flash(False)
+        except Exception:
+            pass
+        self.toast("Transmissão interrompida.")
+        self.refresh()
+
+    def on_plugin_disable(self):
+        self.stop()
+
+    def on_plugin_unload(self):
+        self.stop()
+
+    def screen_main(self, ui, api, state):
+        status = "Transmitindo pela lanterna" if self.running else "Pronto para transmitir"
+        return ui.scaffold(
+            title="Morse Flash",
+            content=ui.column([
+                ui.card([
+                    ui.text("TRADUTOR MORSE", "titleLarge"),
+                    ui.text("Digite sua mensagem e transforme cada caractere em sinais de luz.", "bodyMedium"),
+                    ui.text_field(
+                        value=self.message,
+                        on_change=self.on_message_change,
+                        label="Sua mensagem",
+                        single_line=False
+                    ),
+                    ui.text("CÓDIGO MORSE", "labelLarge"),
+                    ui.card([
+                        ui.text(self.morse_text if self.morse_text else "—", "headlineSmall", color="primary")
+                    ]),
+                    ui.text("Use / para separar palavras.", "bodySmall", color="muted")
+                ]),
+                ui.card([
+                    ui.text("VELOCIDADE", "titleMedium"),
+                    ui.slider(
+                        value=self.speed,
+                        on_change=self.on_speed_change,
+                        minimum=0.5,
+                        maximum=2.0,
+                        title="Velocidade",
+                        steps=5
+                    ),
+                    ui.text("1x = velocidade padrão", "bodySmall", color="muted")
+                ]),
+                ui.card([
+                    ui.text(status, "titleMedium", color="success" if self.running else "muted"),
+                    ui.button("PLAY · TRANSMITIR", self.play, enabled=not self.running, fill_max_width=True),
+                    ui.button("STOP · PARAR", self.stop, enabled=self.running, style="tonal", fill_max_width=True)
+                ]),
+                ui.text("A lanterna piscará conforme o padrão Morse. Não olhe diretamente para o LED.", "bodySmall", color="muted")
+            ], padding=16, spacing=12, fill_max_size=True)
+        )

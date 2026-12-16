@@ -1,0 +1,197 @@
+# language: Python, file: habit_tracker.dolphyplugin, target: Dolphy / Android
+import json
+import time
+
+
+class HabitTrackerPlugin(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self._ready = False
+        self._habits = []
+        self._done = {}
+
+    def on_plugin_load(self):
+        try:
+            self.add_module(
+                title="Habit Tracker",
+                description="Daily habits, streaks, reminders",
+                icon="checklist",
+                screen="main",
+                section="OTHER",
+                order=0,
+            )
+            self._load_state()
+            self._ready = True
+        except Exception as e:
+            try:
+                self.toast("Load: " + str(e))
+            except Exception:
+                pass
+
+    def on_plugin_unload(self):
+        try:
+            self._save_state()
+        except Exception:
+            pass
+
+    def _load_state(self):
+        try:
+            raw = self.get_setting("habits", "[]")
+            data = json.loads(raw) if isinstance(raw, str) else raw
+            self._habits = data if isinstance(data, list) else []
+        except Exception:
+            self._habits = []
+        try:
+            raw = self.get_setting("done", "{}")
+            data = json.loads(raw) if isinstance(raw, str) else raw
+            self._done = data if isinstance(data, dict) else {}
+        except Exception:
+            self._done = {}
+
+    def _save_state(self):
+        try:
+            self.set_setting("habits", json.dumps(self._habits, ensure_ascii=False))
+            self.set_setting("done", json.dumps(self._done, ensure_ascii=False))
+        except Exception:
+            pass
+
+    def _today(self):
+        try:
+            return time.strftime("%Y-%m-%d")
+        except Exception:
+            return ""
+
+    def _done_today(self):
+        try:
+            ids = self._done.get(self._today(), [])
+            return ids if isinstance(ids, list) else []
+        except Exception:
+            return []
+
+    def _streak(self, habit_id):
+        try:
+            streak = 0
+            for i in range(365):
+                day = time.strftime("%Y-%m-%d", time.localtime(time.time() - i * 86400))
+                ids = self._done.get(day, [])
+                if isinstance(ids, list) and habit_id in ids:
+                    streak += 1
+                elif i > 0:
+                    break
+            return streak
+        except Exception:
+            return 0
+
+    def _add(self, name):
+        try:
+            name = str(name or "").strip()[:80]
+            if not name:
+                return
+            for h in self._habits:
+                if h.get("name") == name:
+                    self.toast("Уже есть")
+                    return
+            hid = "h" + str(int(time.time() * 1000))
+            self._habits.append({"id": hid, "name": name, "created": int(time.time())})
+            self._save_state()
+            self.refresh()
+        except Exception as e:
+            self.toast("Add: " + str(e))
+
+    def _toggle(self, habit_id):
+        try:
+            if not habit_id:
+                return
+            day = self._today()
+            ids = self._done.get(day, [])
+            if not isinstance(ids, list):
+                ids = []
+            if habit_id in ids:
+                ids.remove(habit_id)
+            else:
+                ids.append(habit_id)
+            self._done[day] = ids
+            self._save_state()
+            self.refresh()
+        except Exception as e:
+            self.toast("Toggle: " + str(e))
+
+    def _delete(self, habit_id):
+        try:
+            if not habit_id:
+                return
+            self._habits = [h for h in self._habits if h.get("id") != habit_id]
+            for day in list(self._done.keys()):
+                ids = self._done.get(day, [])
+                if isinstance(ids, list):
+                    self._done[day] = [x for x in ids if x != habit_id]
+            self._save_state()
+            self.refresh()
+        except Exception as e:
+            self.toast("Delete: " + str(e))
+
+    def _remind(self):
+        try:
+            done = self._done_today()
+            pending = [h.get("name") for h in self._habits if h.get("id") not in done]
+            text = "Всё выполнено" if not pending else "Осталось: " + ", ".join(pending[:5])
+            self.api.getAndroid().notifyShow("Habit Tracker", text)
+        except Exception as e:
+            self.toast("Remind: " + str(e))
+
+    def screen_main(self, ui, api, state):
+        try:
+            draft = ""
+            if isinstance(state, dict):
+                draft = str(state.get("new_habit", "") or "")
+
+            rows = [ui.text("Habit Tracker", "headlineSmall")]
+            rows.append(ui.row([
+                ui.button("Напомнить", on_click=self._remind, style="tonal"),
+            ], spacing=8))
+            rows.append(ui.text_field(
+                value=draft,
+                on_change=lambda v: self._set_draft(v),
+                label="Новая привычка",
+                single_line=True,
+            ))
+            rows.append(ui.button("Добавить", on_click=self._add_draft))
+
+            done = self._done_today()
+            if not self._habits:
+                rows.append(ui.text("Привычек пока нет", "bodySmall", color="muted"))
+            else:
+                rows.append(ui.divider())
+                for h in self._habits[:50]:
+                    hid = h.get("id")
+                    name = str(h.get("name") or "")
+                    checked = hid in done
+                    streak = self._streak(hid)
+                    rows.append(ui.switch(
+                        checked=checked,
+                        title=name,
+                        subtitle="серия: %d дн." % streak,
+                        on_change=lambda v, x=hid: self._toggle(x),
+                    ))
+                    rows.append(ui.row([
+                        ui.button("Удалить", on_click=lambda x=hid: self._delete(x),
+                                  style="outlined"),
+                    ], spacing=4))
+            return ui.scaffold(
+                title="Habit Tracker",
+                content=ui.lazy_column(rows, padding=16, spacing=10),
+            )
+        except Exception as e:
+            return ui.scaffold(title="Ошибка", content=ui.text(str(e)))
+
+    def _set_draft(self, v):
+        try:
+            self._draft = str(v or "")[:80]
+        except Exception:
+            pass
+
+    def _add_draft(self):
+        try:
+            self._add(getattr(self, "_draft", ""))
+        except Exception as e:
+            self.toast("Add: " + str(e))

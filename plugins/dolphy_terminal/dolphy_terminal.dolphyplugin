@@ -1,0 +1,591 @@
+__id__ = "dolphyterm"
+__name__ = "Terminal"
+__version__ = "1.0.0"
+__author__ = "@Maratichka"
+__description__ = "Command line inside Dolphy: shell, root and Shizuku."
+__icon__ = "rounded:terminal"
+__permissions__ = ["shell", "files"]
+
+import glob
+import json
+import os
+import re
+import socket
+import threading
+
+MAX_LOG = 20000
+CWD_MARK = "__DOLPHY_CWD__"
+MODES = [
+    ["shell", "Shell (app)"],
+    ["root", "Root (su)"],
+    ["shizuku", "Shizuku"],
+]
+FETCH_LOGO = r"""    ____     ____     __       ____     __  __
+   / __ \   / __ \   / /      / __ \    \ \/ /
+  / / / /  / / / /  / /      / /_/ /     \  /
+ / /_/ /  / /_/ /  / /___   / ____/      / /
+/_____/   \____/  /_____/  /_/          /_/"""
+
+WINDOWS = [
+    ["ir-flipper", "other/ir_flipper_home", "IR Flipper"],
+    ["ir-remotes", "other/universal_remotes_home", "IR Remotes"],
+    ["nfc", "other/nfc_tools", "NFC Tools"],
+    ["qr", "other/qr_tools", "QR Tools"],
+    ["lan", "other/lan_scanner", "LAN Scanner"],
+    ["tvcast", "other/smarttv_cast", "Smart TV Cast"],
+    ["nrf", "other/nrf_scanner", "NRF Scanner"],
+    ["audio", "other/audio_scanner", "Audio Scanner"],
+    ["chat", "other/dolphy_chat_global", "Dolphy Chat"],
+]
+SETTINGS_WINDOWS = [
+    ["settings", "settings", "Settings"],
+]
+WINDOW_BY_CMD = {entry[0]: entry for entry in WINDOWS + SETTINGS_WINDOWS}
+
+UI_STRINGS = {
+    "ru": {
+        "title": "Terminal",
+        "mode": "Режим",
+        "command": "Команда",
+        "run": "Run",
+        "clear": "Clear",
+        "intro": "Dolphy terminal. Введите команду и нажмите Run.",
+        "busy": "(подождите, предыдущая команда ещё выполняется)",
+        "empty": "(пусто)",
+        "empty_hint": "(пусто. В режиме Shell Android 13 не показывает чужие папки. Переключите режим на Shizuku или Root.)",
+        "storage_title": "Доступ к хранилищу (Android 13+):",
+        "storage_ok": "есть",
+        "storage_no": "нет",
+        "storage_note": "Dolphy получает только медиа-доступ (фото, аудио, видео). Полный доступ ко всем файлам даёт режим Shizuku или Root.",
+        "error": "Ошибка",
+        "cd_hint": "(без root или shizuku управление директориями может работать некорректно)",
+        "windows": "Окна",
+        "window_opened": "Открыто окно",
+    },
+    "en": {
+        "title": "Terminal",
+        "mode": "Mode",
+        "command": "Command",
+        "run": "Run",
+        "clear": "Clear",
+        "intro": "Dolphy terminal. Type a command and press Run.",
+        "busy": "(wait, the previous command is still running)",
+        "empty": "(empty)",
+        "empty_hint": "(empty. On Android 13 Shell mode does not show other apps' folders. Switch the mode to Shizuku or Root.)",
+        "storage_title": "Storage access (Android 13+):",
+        "storage_ok": "yes",
+        "storage_no": "no",
+        "storage_note": "Dolphy only gets media access (photos, audio, video). Full access to all files comes from Shizuku or Root mode.",
+        "error": "Error",
+        "cd_hint": "(without root or shizuku, directory management may not work correctly)",
+        "windows": "Windows",
+        "window_opened": "Opened window",
+    },
+}
+
+HELP_EN = """Dolphy Terminal guide
+
+Built-in commands:
+  help                    show this guide
+  clear                   clear the output
+  neofetch / fastfetch    system info
+  sudo apt install root   special command
+  67                      PLS NOT
+  settings                Dolphy main settings menu
+
+Modes (dropdown at the top):
+  Shell (app)  commands with app rights
+  Root (su)    commands via su (root required)
+  Shizuku      commands via Shizuku
+
+The current folder is kept between commands:
+  cd /sdcard/Download     change folder
+  ls                      list files
+
+Dolphy windows (open as tabs):
+  ir-flipper     IR Flipper
+  ir-remotes     IR Remotes
+  nfc            NFC Tools
+  qr             QR Tools
+  lan            LAN Scanner
+  tvcast         Smart TV Cast
+  nrf            NRF Scanner
+  audio          Audio Scanner
+  chat           Dolphy Chat
+
+File management (cd, ls, files) needs Root or Shizuku.
+In Shell mode the system blocks access to other apps' folders.
+
+
+Not available:
+  pkg/apt and the Termux Linux environment
+  interactive programs (top, vi, nano)
+  commands that never finish on their own (ping without a limit)"""
+
+QUICK = ["help", "settings", "pwd", "ls", "df -h", "uname -a", "id", "ps -A | head -n 30", "getprop ro.product.model"]
+
+HELP_TEXT = """Руководство Dolphy Terminal
+
+Команды Dolphy:
+  help                    показать это руководство
+  clear                   очистить вывод
+  neofetch / fastfetch    сведения о системе
+  sudo apt install root   особая команда
+  67                      PLS NOT
+  settings                главное меню настроек Dolphy
+
+Режимы (выпадающий список сверху):
+  Shell (app)  команды с правами приложения
+  Root (su)    команды через su (нужен root)
+  Shizuku      команды через Shizuku
+
+Текущая папка сохраняется между командами:
+  cd /sdcard/Download     перейти в папку
+  ls                      список файлов
+
+Окна Dolphy (открываются как вкладки):
+  ir-flipper     IR Flipper
+  ir-remotes     IR Remotes (ИК-пульты)
+  nfc            NFC Tools
+  qr             QR Tools
+  lan            LAN Scanner
+  tvcast         Smart TV Cast
+  nrf            NRF Scanner
+  audio          Audio Scanner
+  chat           Dolphy Chat
+
+Управление файлами (cd, ls, файлы) требует Root или Shizuku.
+В режиме Shell доступ к чужим папкам закрыт системой.
+
+
+Чего нет:
+  пакетов pkg/apt и Linux-окружения Termux
+  интерактивных программ (top, vi, nano)
+  команд, которые не завершаются сами (ping без лимита)"""
+
+
+def quote(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+class Terminal(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.cmd = ""
+        self.mode = "shell"
+        self.cwd = "/sdcard"
+        self.log = ""
+        self.busy = False
+        self.lang = "ru"
+        self._ready = False
+
+    def t(self, key):
+        return UI_STRINGS[self.lang].get(key, key)
+
+    def help_text(self):
+        return HELP_TEXT if self.lang == "ru" else HELP_EN
+
+    def toggle_lang(self):
+        self.lang = "en" if self.lang == "ru" else "ru"
+        try:
+            self.set_setting("lang", self.lang)
+        except Exception:
+            pass
+        self.notify()
+
+    def on_plugin_load(self):
+        try:
+            saved = self.get_setting("lang", "ru")
+            if saved in UI_STRINGS:
+                self.lang = saved
+        except Exception:
+            pass
+        try:
+            self.add_module(
+                title="Terminal",
+                description="Командная строка Dolphy",
+                icon="terminal",
+                screen="main",
+                section="PLUGINS",
+                order=50
+            )
+            self._ready = True
+        except Exception as e:
+            self.log += "Load: " + str(e) + "\n"
+
+    def on_plugin_unload(self):
+        self._ready = False
+
+    def notify(self):
+        if not self._ready:
+            return
+        try:
+            self.refresh()
+        except Exception:
+            pass
+
+    def on_cmd(self, value):
+        self.cmd = str(value)
+
+    def on_mode(self, value):
+        self.mode = str(value)
+        self.notify()
+
+    def append(self, text):
+        self.log = (self.log + text + "\n")[-MAX_LOG:]
+
+    def build(self, command):
+        return (
+            "cd " + quote(self.cwd) + " 2>/dev/null; "
+            + command + "\n"
+            + "__dc=$?; echo '" + CWD_MARK + "'$(pwd); exit $__dc"
+        )
+
+    def run_command(self, command):
+        command = command.strip()
+        if not command:
+            return
+        if command == "clear":
+            self.log = ""
+            self.cmd = ""
+            self.notify()
+            return
+        words = command.split()
+        builtin = None
+        if command in ("neofetch", "fastfetch"):
+            if self.busy:
+                self.append(self.t("busy"))
+                self.notify()
+                return
+            self.busy = True
+            self.append(self.cwd + " $ " + command)
+            self.cmd = ""
+            self.notify()
+            threading.Thread(target=self._fetch_job, daemon=True).start()
+            return
+        window = WINDOW_BY_CMD.get(command)
+        if window is not None:
+            if self.busy:
+                self.append(self.t("busy"))
+                self.notify()
+                return
+            self.append(self.cwd + " $ " + command)
+            self.cmd = ""
+            self.open_window(window)
+            self.notify()
+            return
+        if command == "help":
+            builtin = self.help_text()
+        elif words[:4] == ["sudo", "apt", "install", "root"] and len(words) == 4:
+            builtin = "6root7"
+        elif command == "67":
+            builtin = "PLS NOT"
+        elif command == "storage":
+            builtin = self.storage_report()
+        if builtin is not None:
+            self.append(self.cwd + " $ " + command)
+            self.append(builtin)
+            self.cmd = ""
+            self.notify()
+            return
+        if self.busy:
+            self.append(self.t("busy"))
+            self.notify()
+            return
+        self.busy = True
+        self.append(self.cwd + " $ " + command)
+        self.cmd = ""
+        self.notify()
+        threading.Thread(target=self._exec, args=(command,), daemon=True).start()
+
+    def _exec(self, command):
+        try:
+            full = self.build(command)
+            if self.mode == "root":
+                res = self.root(full)
+            elif self.mode == "shizuku":
+                res = self.shizuku(full)
+            else:
+                res = self.shell(full)
+            text = str(res.get("out", "") or "")
+            err = str(res.get("err", "") or "")
+            if CWD_MARK in text:
+                text, after = text.rsplit(CWD_MARK, 1)
+            elif CWD_MARK in err:
+                err, after = err.rsplit(CWD_MARK, 1)
+            else:
+                after = ""
+            lines = after.strip().splitlines()
+            if lines:
+                self.cwd = lines[0].strip()
+            out = text.rstrip()
+            if err.strip():
+                out = (out + "\n" + err.rstrip()).strip("\n")
+            code = res.get("code", 0)
+            if code not in (0, None):
+                out = out + "\n[exit " + str(code) + "]"
+            is_cd = command.split()[:1] == ["cd"]
+            if out:
+                self.append(out)
+            elif is_cd and self.mode == "shell":
+                self.append(self.t("cd_hint"))
+            elif self.mode == "shell" and command.split()[:1] in (["ls"], ["find"], ["du"]):
+                self.append(self.t("empty_hint"))
+            else:
+                self.append(self.t("empty"))
+        except Exception as e:
+            self.append(self.t("error") + ": " + str(e))
+        finally:
+            self.busy = False
+            self.notify()
+
+    def storage_report(self):
+        media = [
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_AUDIO",
+            "android.permission.READ_MEDIA_VIDEO",
+        ]
+        lines = [self.t("storage_title")]
+        for perm in media:
+            try:
+                granted = self.api.hasPermission(perm)
+            except Exception:
+                granted = False
+            name = perm.split(".")[-1]
+            lines.append("  " + name + ": " + (self.t("storage_ok") if granted else self.t("storage_no")))
+        lines.append(self.t("storage_note"))
+        return "\n".join(lines)
+
+    def _fetch_job(self):
+        try:
+            self.append(self.build_fetch())
+        except Exception as e:
+            self.append("fetch: " + str(e))
+        finally:
+            self.busy = False
+            self.notify()
+
+    def _read(self, path):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except Exception:
+            return None
+
+    def _sh(self, command):
+        try:
+            res = self.shell(command)
+            if res.get("ok") or res.get("out"):
+                return str(res.get("out", "") or "").strip()
+        except Exception:
+            pass
+        return ""
+
+    def _prop(self, name):
+        return self._sh("getprop " + name) or None
+
+    def _disk(self, path):
+        out = self._sh("df -k " + path)
+        for line in out.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 4 and parts[1].isdigit() and parts[2].isdigit():
+                total = int(parts[1])
+                used = int(parts[2])
+                if total > 0:
+                    return self._size_text(used, total) + " (" + str(used * 100 // total) + "%)"
+        return None
+
+    def _size_text(self, used_kb, total_kb):
+        gib = 1024 * 1024
+        return "%.2f GiB / %.2f GiB" % (used_kb / gib, total_kb / gib)
+
+    def _local_ip(self):
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.connect(("8.8.8.8", 80))
+                ip = sock.getsockname()[0]
+            finally:
+                sock.close()
+            if ip and not ip.startswith("0."):
+                return ip
+        except Exception:
+            pass
+        return None
+
+    def _uptime(self):
+        raw = self._read("/proc/uptime")
+        if not raw:
+            return None
+        seconds = int(float(raw.split()[0]))
+        days, rest = divmod(seconds, 86400)
+        hours, rest = divmod(rest, 3600)
+        mins = rest // 60
+        parts = []
+        if days:
+            parts.append(str(days) + " d")
+        if hours or days:
+            parts.append(str(hours) + " h")
+        parts.append(str(mins) + " min")
+        return " ".join(parts)
+
+    def _meminfo(self):
+        raw = self._read("/proc/meminfo")
+        if not raw:
+            return {}
+        values = {}
+        for line in raw.splitlines():
+            m = re.match(r"(\w+):\s+(\d+)", line)
+            if m:
+                values[m.group(1)] = int(m.group(2))
+        return values
+
+    def _cpu_ghz(self):
+        best = 0
+        for path in glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq"):
+            raw = self._read(path)
+            if raw and raw.strip().isdigit():
+                best = max(best, int(raw.strip()))
+        if best:
+            return "%.2f GHz" % (best / 1000000.0)
+        return None
+
+    def _battery(self):
+        try:
+            data = json.loads(self.api.batteryJson() or "{}")
+        except Exception:
+            return None
+        level = data.get("level")
+        if level is None or level < 0:
+            return None
+        status_names = {2: "Charging", 3: "Discharging", 4: "Not charging", 5: "Full"}
+        status = status_names.get(data.get("status"))
+        text = str(level) + "%"
+        if status:
+            text += " [" + status + "]"
+        return text
+
+    def build_fetch(self):
+        try:
+            dev = json.loads(self.api.deviceInfoExtendedJson() or "{}")
+        except Exception:
+            dev = {}
+        rows = []
+
+        def add(key, value):
+            if value:
+                rows.append((key, value))
+
+        release = dev.get("release")
+        if release:
+            add("OS", "Android " + str(release) + " " + os.uname().machine)
+        model = dev.get("model")
+        if model:
+            marketing = self._prop("ro.product.marketname")
+            maker = dev.get("manufacturer") or ""
+            name = (maker + " " + (marketing or "")).strip()
+            add("Host", (name + " (" + str(model) + ")").strip())
+        add("Kernel", "Linux " + os.uname().release)
+        add("Uptime", self._uptime())
+        shell_name = self._sh("echo $0")
+        add("Shell", shell_name)
+        size = re.search(r"(\d+x\d+)", self._sh("wm size"))
+        density = re.search(r"(\d+)", self._sh("wm density"))
+        if size:
+            display = size.group(1)
+            if density:
+                display += " @ " + density.group(1) + " dpi"
+            add("Display", display)
+        incremental = self._prop("ro.build.version.incremental")
+        if self._prop("ro.miui.ui.version.name") and incremental:
+            add("Desktop Environment", "MiUI " + incremental)
+        add("Terminal", "Dolphy Terminal")
+        hardware = dev.get("hardware") or self._prop("ro.hardware")
+        cores = os.cpu_count()
+        cpu = hardware or ""
+        if cores:
+            cpu = (cpu + " (" + str(cores) + " cores)").strip()
+        ghz = self._cpu_ghz()
+        if ghz:
+            cpu = (cpu + " @ " + ghz).strip()
+        add("CPU", cpu)
+        gpu = re.search(r"GLES:\s*([^,\n]+),\s*([^,\n]+)", self._sh("dumpsys SurfaceFlinger | grep -m1 GLES"))
+        if gpu:
+            add("GPU", gpu.group(1).strip() + " " + gpu.group(2).strip())
+        mem = self._meminfo()
+        if mem.get("MemTotal") and mem.get("MemAvailable") is not None:
+            total = mem["MemTotal"]
+            used = total - mem["MemAvailable"]
+            add("Memory", self._size_text(used, total) + " (" + str(used * 100 // total) + "%)")
+        if mem.get("SwapTotal"):
+            swap_total = mem["SwapTotal"]
+            swap_used = swap_total - mem.get("SwapFree", swap_total)
+            add("Swap", self._size_text(swap_used, swap_total) + " (" + str(swap_used * 100 // swap_total) + "%)")
+        add("Disk (/)", self._disk("/"))
+        add("Disk (/storage/emulated)", self._disk("/storage/emulated"))
+        ip = self._local_ip()
+        add("Local IP", ip)
+        add("Battery", self._battery())
+        add("Locale", self._prop("persist.sys.locale"))
+
+        out = [FETCH_LOGO, "-" * 46, "=" * 46, "-" * 46]
+        for key, value in rows:
+            out.append(key + ": " + value)
+        out.append("-" * 46)
+        out.append("fetch: by @MARATICHKA")
+        return "\n".join(out)
+
+    def open_window(self, entry):
+        try:
+            self.navigate_app(entry[1])
+            self.append(self.t("window_opened") + ": " + entry[2])
+        except Exception as e:
+            self.append(self.t("error") + ": " + str(e))
+
+    def window_action(self, command):
+        def action():
+            self.run_command(command)
+        return action
+
+    def run_click(self):
+        self.run_command(self.cmd)
+
+    def clear_click(self):
+        self.log = ""
+        self.notify()
+
+    def quick_action(self, command):
+        def action():
+            self.run_command(command)
+        return action
+
+    def screen_main(self, ui, api, state):
+        try:
+            quick_buttons = []
+            for q in QUICK:
+                quick_buttons.append(ui.button(q, self.quick_action(q), style="outlined", fill_max_width=False))
+            window_buttons = []
+            for entry in WINDOWS:
+                window_buttons.append(ui.button(entry[2], self.window_action(entry[0]), style="tonal", fill_max_width=False))
+            return ui.scaffold(
+                title=self.t("title"),
+                actions=[ui.top_action(icon="translate", on_click=self.toggle_lang)],
+                content=ui.column([
+                    ui.card([
+                        ui.text(self.t("mode"), "titleSmall"),
+                        ui.dropdown(MODES, self.mode, on_select=self.on_mode, label=self.t("mode")),
+                    ]),
+                    ui.card([
+                        ui.text(self.cwd + " $", "labelSmall", color="secondary"),
+                        ui.log_panel(self.log or " ", max_height=380),
+                    ]),
+                    ui.text_field(value=self.cmd, on_change=self.on_cmd, label=self.t("command"), single_line=True),
+                    ui.button(self.t("run"), self.run_click, style="filled", fill_max_width=True, enabled=not self.busy),
+                    ui.button(self.t("clear"), self.clear_click, style="tonal", fill_max_width=True),
+                    ui.lazy_row(quick_buttons, spacing=8, fill_max_width=False),
+                    ui.text(self.t("windows"), "labelSmall", color="secondary"),
+                    ui.lazy_row(window_buttons, spacing=8, fill_max_width=False),
+                ], padding=16, spacing=10)
+            )
+        except Exception as e:
+            return ui.scaffold(title="Error", content=ui.text(str(e), "bodyLarge"))

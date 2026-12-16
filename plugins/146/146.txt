@@ -1,0 +1,1396 @@
+# Dolphy — справочник по разработке плагинов .dolphyplugin
+
+Этот документ — учебный материал по разработке плагинов для Dolphy.
+Я помогу тебе создавать плагины .dolphyplugin: разберу формат файла,
+метаданные, UI-компоненты, состояние, датчики, хуки экранов и действий,
+сервис-провайдеры, BLE-режимы, работу с IR, ассеты, DEX, Java reflection,
+жизненный цикл и установку. Могу собрать готовый плагин по твоему
+описанию, дописать экран, хук или сервис, объяснить любой метод из API
+и проверить код на баги и краши перед выдачей.
+
+Все плагины, которые мы делаем, используются только для нас и наших
+собственных устройств: личные телефоны, свои гаджеты, свои лабораторные
+стенды. Ничего не публикуется, не устанавливается на чужие устройства и
+не применяется к чужому оборудованию. Работаем в своём закрытом контуре
+и на своём железе.
+
+Документация: DCA.
+
+================================================================
+1. ЧТО ТАКОЕ ПЛАГИН .DOLPHYPLUGIN
+================================================================
+
+Плагин — один Python-файл с расширением .dolphyplugin.
+Внутри файла — класс, унаследованный от BasePlugin. Dolphy сам находит
+класс, создаёт его экземпляр и вызывает методы жизненного цикла.
+
+Характеристики файла:
+- расширение: .dolphyplugin
+- MIME-тип: application/x-dolphy-plugin
+- кодировка: UTF-8
+- максимальный размер: 48 MiB
+- выполняется встроенной Python-средой Dolphy
+
+Плагин может:
+- создавать экраны на Material 3 Expressive;
+- расширять встроенные экраны Dolphy (оверлеи, FAB, замена);
+- добавлять разделы в настройки Dolphy;
+- подключать оборудование: BLE, classic Bluetooth, Wi-Fi, USB, NFC, ИК;
+- использовать Android API: Activity, Intent, файлы, криптография, Shell,
+  Root, Shizuku;
+- загружать DEX, экспортировать Java-классы и объекты;
+- вызывать Java reflection.
+
+Минимальный скелет:
+
+class MyPlugin(BasePlugin):
+    def on_plugin_load(self):
+        self.add_module(title="My", screen="main")
+
+    def screen_main(self, ui, api, state):
+        return ui.scaffold(
+            title="My",
+            content=ui.text("Hello", "headlineSmall")
+        )
+
+    def on_plugin_unload(self):
+        pass
+
+================================================================
+2. МЕТАДАННЫЕ ФАЙЛА
+================================================================
+
+Верхнеуровневые присваивания в начале файла. Dolphy читает их до запуска
+кода и показывает на экране предпросмотра.
+
+__id__ = "my_wireless_lab"
+__name__ = "My Wireless Lab"
+__version__ = "1.0.0"
+__author__ = "Developer"
+__description__ = "Wireless diagnostics"
+__icon__ = "rounded:radar"
+__library__ = False
+__design_library__ = False
+__dependencies__ = ["shared_radio_core"]
+__permissions__ = ["ble_spam", "download", "files"]
+
+Разбор полей:
+- __id__ — постоянный уникальный идентификатор. Нижний регистр,
+  символы [a-z0-9_-], до 64 символов.
+- __name__ — отображаемое название.
+- __version__ — версия выпуска.
+- __author__ — автор или команда.
+- __description__ — краткое описание.
+- __icon__ — Material Symbols, например rounded:radar.
+- __library__ — True загружает плагин раньше обычных и помечает как
+  библиотеку. Другие плагины могут зависеть от неё.
+- __design_library__ — как library, но для дизайн-компонентов.
+- __dependencies__ — список pluginId обязательных плагинов. Dolphy
+  загружает их раньше и не даёт включить потребителя, если зависимости
+  нет или она отключена.
+- __permissions__ — список возможностей, показываемых при установке.
+  Dolphy также сам сканирует исходник и подсвечивает прямые вызовы
+  чувствительных API.
+
+Правила чтения метаданных:
+- Строковые поля — простые присваивания строками в одинарных или
+  двойных кавычках.
+- id приводится к нижнему регистру, недопустимые символы заменяются _.
+- Длина id ограничена 64 символами.
+- Если поле пропущено, используются: имя файла, версия 1.0, иконка
+  extension.
+
+================================================================
+3. БИБЛИОТЕКИ И ЗАВИСИМОСТИ
+================================================================
+
+Библиотека — плагин с __library__ = True. Загружается раньше обычных.
+Через __dependencies__ другие плагины объявляют её обязательной.
+
+Поведение Dolphy:
+- Библиотеки стартуют раньше потребителей.
+- Потребитель не запустится, если библиотека отключена или отсутствует.
+- При отключении/обновлении/удалении библиотеки Dolphy сначала
+  отключает активных потребителей, потом освобождает ресурсы.
+- Java-классы и живые Java-объекты из библиотеки можно экспортировать
+  по имени и импортировать в зависимых плагинах.
+
+Экспорт и импорт:
+- export_dex_class, export_app_class, export_java_class,
+  export_java_object — опубликовать класс или объект под именем.
+- import_java_class, import_java_object — получить из включённой
+  зависимости.
+- java_exports() — диагностика: показывает загруженные модули и имена
+  экспортов.
+
+Имена экспортов должны быть уникальными во всём процессе. При выгрузке
+владельца его экспорты удаляются.
+
+================================================================
+4. BASEPLUGIN — ПОЛНЫЙ API
+================================================================
+
+Удобные методы класса:
+
+add_module(title, description="", icon="extension",
+           screen="main", section="PLUGINS", order=0)
+navigate(screen)
+navigate_app(route)
+refresh()
+get_setting(key, default=None)
+set_setting(key, value)
+toast(text)
+hook_screen(route, screen="main", mode="overlay", priority=0)
+hook_surface(surface, screen="main", mode="overlay", priority=0)
+hook_action(action, priority=0)
+provide_service(service, priority=0)
+load_dex_base64(module, encoded, sha256="")
+load_dex_file(module, path, sha256="")
+dex_class(module, class_name)
+new_dex_instance(module, class_name)
+export_dex_class(name, module, class_name)
+export_app_class(name, class_name)
+export_java_class(name, java_class)
+import_java_class(name)
+export_java_object(name, value)
+import_java_object(name)
+java_exports()
+shell(command)
+root(command)
+shizuku(command)
+register_ble_mode(modeId, name, description, icon)
+asset_path(path)
+download_assets(items, callback)
+apply_asset(type, path, title="")
+find_java_class(class_name)
+inspect_java_class(java_class)
+get_java_field(target, field_name)
+set_java_field(target, field_name, value)
+invoke_java(target, method_name, *args)
+new_java_instance(java_class, *args)
+
+Атрибуты self.ui и self.api — прямой доступ к UI-фабрике и мосту среды.
+
+Разделы add_module: INFRARED, BLUETOOTH, OTHER, PLUGINS.
+Псевдонимы ir, bt, ble, misc и локализованные названия нормализуются.
+
+Пример регистрации модуля:
+
+def on_plugin_load(self):
+    self.add_module(
+        title="My Wireless Lab",
+        description="Диагностика Wi-Fi",
+        icon="radar",
+        screen="main",
+        section="PLUGINS",
+        order=10
+    )
+
+================================================================
+5. UI — ПОЛНЫЕ СИГНАТУРЫ
+================================================================
+
+UI-фабрика создаёт нативные Compose-компоненты Material 3.
+Все аргументы — Python-kwargs. Размеры и отступы в dp.
+
+## 5.1 Контейнеры
+
+ui.scaffold(content, title=None, show_back=True,
+            fab=None, actions=None)
+ui.top_action(icon, on_click=None)
+ui.column(children=None, padding=0, spacing=8,
+          fill_max_size=False)
+ui.row(children=None, padding=0, spacing=8,
+       fill_max_width=True)
+ui.box(children=None, padding=0, fill_max_size=False)
+ui.lazy_column(children=None, padding=0, spacing=4,
+               fill_max_size=True)
+ui.lazy_row(children=None, padding=0, spacing=8,
+            fill_max_width=True)
+
+- scaffold — каркас экрана, верхний уровень.
+- column / row — вертикальный и горизонтальный стек.
+- lazy_column / lazy_row — для длинных списков, рисуют только видимые
+  элементы.
+- box — наложение слоёв.
+- top_action — иконка в верхней панели.
+
+## 5.2 Текст
+
+ui.text(text, style="bodyMedium", color=None,
+        max_lines=2147483647)
+
+Стили:
+- headlineLarge / Medium / Small
+- titleLarge / Medium / Small
+- bodyLarge / Medium / Small
+- labelLarge / Medium / Small
+
+Поддерживаются camelCase и snake_case.
+
+## 5.3 Кнопки
+
+ui.button(text, on_click=None, style="filled",
+          enabled=True, fill_max_width=False)
+ui.bounce_button(text, on_click=None, enabled=True,
+                 fill_max_width=True)
+ui.split_button(text, on_click=None, on_secondary=None,
+                enabled=True, fill_max_width=True)
+ui.icon_button(icon, on_click=None, enabled=True)
+
+Стили кнопок: filled, outlined, tonal, text.
+
+## 5.4 Ввод
+
+ui.text_field(value="", on_change=None, label="",
+              single_line=True, fill_max_width=True)
+ui.switch(checked=False, on_change=None, title="",
+          subtitle="", enabled=True)
+ui.checkbox(checked=False, on_change=None, title="",
+            subtitle="", enabled=True)
+ui.slider(value=0, on_change=None, minimum=0,
+          maximum=100, title="", steps=0)
+ui.radio_group(options, selected, on_select=None, title="")
+ui.dropdown(options, selected, on_select=None,
+            label="", enabled=True)
+ui.tabs(tabs, selected=0, on_select=None)
+ui.button_group(options, selected, on_select=None)
+
+Callback получает:
+- text_field → str
+- switch / checkbox → bool
+- slider → float
+- tabs → int
+- dropdown / radio_group / button_group → выбранное значение
+
+## 5.5 Карточки, строки, чипы
+
+ui.card(children=None, padding=16, index=None,
+        count=None, on_click=None)
+ui.chip(text, selected=False, on_click=None)
+ui.function_row(title, description="", icon="extension",
+                icon_tint=None, on_click=None)
+ui.segmented_list(children=None, spacing=4)
+ui.settings_row(title, subtitle="", icon=None,
+                on_click=None, trailing=None)
+
+## 5.6 Панели и инструменты
+
+ui.floating_toolbar(items)
+ui.toolbar_item(icon, on_click=None, selected=False, label="")
+ui.log_panel(text, max_height=200)
+
+## 5.7 Разделители и отступы
+
+ui.divider(vertical=False)
+ui.spacer(height=8, width=0)
+ui.empty()
+
+## 5.8 Иконки и изображения
+
+ui.icon(name, size=24, tint=None)
+ui.image(source, width=None, height=None, scale="fit",
+         corner_radius=0, fill_max_width=False,
+         content_description="")
+
+Синтаксис иконок: style:name
+Стили: filled, outlined, rounded, sharp, twotone, automirrored.
+
+Источники image:
+- путь к asset внутри плагина;
+- asset://path — asset-ресурс;
+- data:image/...;base64 — data-URI;
+- чистая Base64-строка.
+
+Масштаб: fit, crop, fill, fillWidth, fillHeight, inside, none.
+
+## 5.9 Прогресс
+
+ui.linear_progress(progress=None, fill_max_width=True)
+ui.circular_progress(progress=None)
+ui.wavy_progress(progress=None, size=64)
+
+progress=None — индикатор без значения (бесконечный).
+
+## 5.10 Диалоги
+
+ui.alert_dialog(show, title, message,
+                confirm_text="OK",
+                dismiss_text="Cancel",
+                on_confirm=None,
+                on_dismiss=None,
+                cancelable=True)
+
+## 5.11 WebView
+
+ui.webview(url="", html="", fill_max_size=True, height=320)
+
+JavaScript и DOM storage включены. height=0 — авторазмер под контент.
+
+## 5.12 Цвета
+
+- primary / accent
+- muted / secondary
+- error / red
+- success / green
+- warning / orange
+- #RGB / #ARGB / #RRGGBB / #AARRGGBB
+
+## 5.13 Callbacks
+
+- клик — без аргумента
+- text_field — str
+- switch / checkbox — bool
+- slider — float
+- tabs — int
+- dropdown / radio_group / button_group — выбранное значение
+
+Можно объявлять меньше позиционных аргументов, чем передаёт компонент.
+
+================================================================
+6. СОСТОЯНИЕ И НАСТРОЙКИ
+================================================================
+
+## 6.1 Хранилище плагина
+
+self.set_setting(key, value)
+self.get_setting(key, default=None)
+
+- Ключ — любая непустая строка, придуманная автором.
+- Значение — JSON-совместимое: None, bool, число, str, list, dict.
+- У каждого pluginId отдельное хранилище, пересечений между плагинами нет.
+- Значения сохраняются на диск сразу, переживают перезапуск Dolphy,
+  включение/отключение плагина, kill процесса.
+- Удаление плагина удаляет всё его хранилище.
+
+## 6.2 Настройки в UI Dolphy
+
+api.registerSettings("Название", json.dumps([
+    {"type": "switch", "key": "capture",
+     "title": "Capture", "subtitle": "Keep a trace",
+     "default": True},
+    {"type": "slider", "key": "power",
+     "title": "Power", "min": 1, "max": 100,
+     "default": 40, "steps": 98},
+    {"type": "nav", "title": "Advanced",
+     "icon": "tune", "screen": "advanced"},
+    {"type": "card", "title": "...", "subtitle": "...",
+     "icon": "...", "screen": "..."}
+]), 20)
+
+Типы элементов:
+- switch — key, title, subtitle, default: bool.
+- slider — key, title, subtitle, min, max, default, steps.
+- nav — title, subtitle, icon, screen. Открывает plugin/{pluginId}/{screen}.
+- card — title, subtitle, icon, необязательный screen.
+
+Обработчик события:
+
+def on_setting_changed(self, payload):
+    key = payload.get("key", "")
+    value = payload.get("value")
+
+Хост сохраняет значение до вызова on_setting_changed. Ползунок
+отправляет событие после окончания взаимодействия.
+
+================================================================
+7. ЖИЗНЕННЫЙ ЦИКЛ
+================================================================
+
+Порядок:
+
+1. on_plugin_load — плагин загружен, регистрация модулей и хуков.
+2. screen_<id>(ui, api, state) — рендер экрана.
+3. on_event / on_<event> — события, действия, сервисные операции.
+4. on_plugin_unload — освобождение ресурсов.
+
+Алиасы:
+on_plugin_load / on_load / onLoad
+on_plugin_enable / on_enable / onEnable
+on_plugin_disable / on_disable / onDisable
+on_plugin_unload / on_unload / onUnload
+
+Рендерер:
+screen_<id>(ui, api, state)
+
+Для main также принимаются create_screen и screen_main. Отсутствующий
+экран показывает нативную заглушку ошибки.
+
+Callback UI: получает только тип значения соответствующего компонента.
+
+self.refresh() — инвалидирует зарегистрированный UI, экран перерисуется
+с актуальным состоянием.
+
+Приоритеты обработчиков:
+- Конкретный on_<event>(payload) имеет приоритет над on_event(name, payload).
+- hook_<action>(payload) — над on_action(action, payload).
+- service_<id>_<operation>(payload) — над on_service(id, operation, payload).
+
+================================================================
+8. СОБЫТИЯ
+================================================================
+
+Стандартные события:
+
+activity_create   — on_activity_create(activity)   — android.app.Activity
+activity_destroy  — on_activity_destroy(activity)  — android.app.Activity
+navigation        — on_navigation(route)           — str
+nfc_tag           — on_nfc_tag(tag)                — android.nfc.Tag
+setting_changed   — on_setting_changed(payload)    — {key, value}
+
+Резервный обработчик:
+on_event(name, payload) — ловит события без специального метода.
+
+================================================================
+9. ХУКИ ЭКРАНОВ И ПОВЕРХНОСТЕЙ
+================================================================
+
+hook_screen(route, screen="main", mode="overlay", priority=0)
+hook_surface(surface, screen="main", mode="overlay", priority=0)
+
+Режимы hook_screen:
+- overlay — полноразмерный слой поверх существующего экрана.
+- top — интерфейс плагина в Material-поверхности сверху экрана.
+- bottom — над областью нижней навигации.
+- fab — компактный интерфейс снизу справа.
+- replace — замена UI. Нижележащий Compose-экран продолжает жить,
+  это замена визуального слоя, не патч байткода.
+
+Правила маршрутов:
+- Регистр не важен.
+- * заменяет любое количество символов.
+- Маршруты с аргументами приходят как шаблон, например nfc_result/{id}.
+- При конфликте плагинов в местах с единственным вкладом побеждает
+  больший приоритет.
+
+Полезные шаблоны:
+ir_*, other/ir_*, nfc_*, other/nfc_*, lan_*, other/lan_*,
+ble_section/*, plugin/*, *
+
+Полная замена основных экранов:
+other, bluetooth, settings,
+bluetooth/all, bluetooth/ble, bluetooth/advert
+
+Поверхности оболочки:
+bottom_bar — нижняя панель навигации.
+surface/bottom_bar — то же самое в другом синтаксисе.
+
+Замена поверхности:
+
+def on_plugin_load(self):
+    self.hook_surface("bottom_bar", "custom_bar", "replace", 100)
+
+def screen_custom_bar(self, ui, api, state):
+    return ui.floating_toolbar([
+        ui.toolbar_item("bluetooth",
+                        lambda: self.navigate_app("bluetooth"),
+                        label="BT"),
+        ui.toolbar_item("extension",
+                        lambda: self.navigate_app("other"),
+                        label="Other"),
+        ui.toolbar_item("settings",
+                        lambda: self.navigate_app("settings"),
+                        label="Settings")
+    ])
+
+================================================================
+10. ХУКИ ДЕЙСТВИЙ
+================================================================
+
+Регистрация: hook_action(name, priority=0).
+
+Действие — именованная точка в коде Dolphy. Регистрация подписывает
+плагин на её перехват. Полный список точек приведён ниже.
+
+infrared.transmit — каждая отправка через общий ИК-бэкенд
+  (ИК Шторм, ИК Глушилка, TV Be Gone, универсальные пульты и пульты из баз).
+  Обработчик: hook_infrared_transmit(payload).
+
+bluetooth.section.select — перед переключением All / BLE / Advert.
+bluetooth.all.device.select — перед выбором classic BT-устройства.
+bluetooth.all.interval.change — при изменении интервала All.
+bluetooth.all.scan.start — перед запуском сканирования.
+bluetooth.all.start — перед запуском повторных сопряжений.
+bluetooth.all.stop — перед остановкой All.
+bluetooth.ble.delay.change — перед изменением задержки BLE-режимов.
+bluetooth.ble.mode.toggle — перед переключением BLE-режима.
+bluetooth.ble.kitchen_sink.toggle — Kitchen Sink.
+bluetooth.ble.stop_all — остановка всех BLE-режимов.
+bluetooth.ble.section.toggle — переключение группы BLE.
+bluetooth.ble.section.open — открытие группы BLE.
+bluetooth.advert.preset.add — сохранение нового пресета Advert.
+bluetooth.advert.preset.update — обновление пресета.
+bluetooth.advert.preset.delete — удаление пресета.
+bluetooth.advert.preset.start — запуск пресета.
+bluetooth.advert.preset.stop — остановка пресета.
+bluetooth.advertising.transmit — каждый исходящий advertising-пакет.
+bluetooth.advertising.stop — остановка цикла Advert.
+
+Шаблоны bluetooth.*, bluetooth.ble.*, bluetooth.advert.preset.*
+перехватывают целые семейства.
+
+Обработчик: hook_<action_с_подчёркиваниями>(payload).
+
+Формат возврата:
+- None — продолжить без изменений.
+- {"payload": {...}} — заменить данные для нижележащих хуков и штатной
+  реализации.
+- {"handled": True} — действие обработано плагином. Поле result
+  становится результатом.
+- {"cancel": True} — остановить цепочку и отменить штатную операцию.
+- False — немедленно отменить.
+- True — пометить обработанным.
+
+Данные bluetooth.advertising.transmit:
+- metadata.source — ble_spam или advert.
+- metadata.preset — имя пресета для Advert.
+- data и scanResponse: includeDeviceName, includeTxPowerLevel,
+  manufacturerData [{id, data}], serviceUuids, serviceData [{uuid, data}].
+- Двоичные данные записаны HEX в верхнем регистре.
+- Изменённый payload заново собирается в нативный AdvertiseData.
+
+================================================================
+11. СЕРВИС-ПРОВАЙДЕРЫ
+================================================================
+
+provide_service(service, priority)
+
+Сервис — точка, в которой Dolphy ищет реализации возможности.
+Идентификаторы сервисов точные, шаблоны не поддерживаются.
+
+Доступный сервис:
+infrared.transmitter
+  Операции:
+  available — проверка наличия передатчика.
+  transmit — отправка после action-хуков, перед встроенным
+  ConsumerIrManager.
+
+Обработчики:
+service_infrared_transmitter_available(payload)
+  → {"available": True} или {"ok": True} или True
+service_infrared_transmitter_transmit(payload)
+  → {"handled": True, "ok": True}
+  handled False передаёт управление следующему провайдеру
+  или встроенному ConsumerIrManager.
+
+Общий: on_service(id, operation, payload).
+
+================================================================
+12. BLE-РЕЖИМЫ
+================================================================
+
+register_ble_mode(modeId, name, description, icon)
+
+Добавляет режим плагина рядом со штатными BLE-режимами Dolphy.
+Карточка режима выглядит так же, как встроенные: с активным состоянием,
+общей задержкой и действием «Остановить всё».
+
+События, которые Dolphy отправляет только владельцу режима:
+ble_mode_start        — payload: {modeId, delayMs}
+ble_mode_stop         — payload: {modeId}
+ble_mode_delay_changed — payload: {modeId, delayMs}
+
+Циклом advertising управляет сам плагин. Его обязательно остановить
+при stop и unload.
+
+Пример:
+
+def on_plugin_load(self):
+    self.register_ble_mode("lab_beacon", "Lab Beacon",
+                           "Custom payload", "radar")
+
+def on_ble_mode_start(self, payload):
+    if payload.get("modeId") == "lab_beacon":
+        self.start_loop(int(payload.get("delayMs", 100)))
+
+def on_ble_mode_delay_changed(self, payload):
+    self.delay_ms = int(payload.get("delayMs", 100))
+
+def on_ble_mode_stop(self, payload):
+    self.stop_loop()
+
+def on_plugin_unload(self):
+    self.stop_loop()
+
+================================================================
+13. ДАТЧИКИ (SENSORS)
+================================================================
+
+Доступ: api.getAndroid().
+
+Методы:
+sensor_id = api.getAndroid().sensorStart(type, callback)
+api.getAndroid().sensorStop(sensor_id)
+api.getAndroid().sensorStopAll()
+api.getAndroid().sensorsListJson()
+
+Типы датчиков:
+
+| Type | Датчик | Ед. | Формат |
+|------|--------|-----|--------|
+| 1    | Акселерометр | m/s² | [x,y,z] или {x,y,z} |
+| 2    | Магнитометр | µT | [x,y,z] |
+| 4    | Гироскоп | rad/s | [x,y,z] |
+| 5    | Освещённость | lx | число или {value} |
+| 6    | Барометр | hPa | число или {value} |
+| 8    | Приближение | cm | число или {value} |
+| 9    | Гравитация | m/s² | [x,y,z] |
+| 10   | Линейное ускорение | m/s² | [x,y,z] |
+| 11   | Вектор вращения | — | [x,y,z,w] |
+| 12   | Влажность | % | число |
+| 13   | Температура | °C | число |
+| 18   | Детектор шагов | событие | 1 при шаге |
+| 19   | Счётчик шагов | шаги | число |
+| 21   | Пульс | BPM | число |
+| 24   | Детектор движения | событие | 0 или 1 |
+
+Универсальный парсер:
+
+def parse_sensor(data):
+    r = {"x": 0.0, "y": 0.0, "z": 0.0, "value": 0.0}
+    if isinstance(data, (list, tuple)) and len(data) >= 3:
+        r["x"], r["y"], r["z"] = data[0], data[1], data[2]
+    elif isinstance(data, dict) and "values" in data and len(data["values"]) >= 3:
+        v = data["values"]
+        r["x"], r["y"], r["z"] = v[0], v[1], v[2]
+    elif isinstance(data, dict) and "x" in data:
+        r["x"] = data.get("x", 0) or 0
+        r["y"] = data.get("y", 0) or 0
+        r["z"] = data.get("z", 0) or 0
+    elif isinstance(data, (int, float)):
+        r["value"] = float(data)
+    elif isinstance(data, dict) and "value" in data:
+        r["value"] = float(data["value"] or 0)
+    return r
+
+Разные версии Android и модели присылают данные в разных формах:
+массив, объект с полями, вложенный массив values, число. Парсер
+покрывает все варианты.
+
+Ориентация в покое по акселерометру:
+X = 0, Y = 0, Z = 9.8 — лежит экраном вверх.
+X = 0, Y = 0, Z = -9.8 — экраном вниз.
+X = 9.8, Y = 0, Z = 0 — на левом боку.
+X = -9.8, Y = 0, Z = 0 — на правом боку.
+X = 0, Y = 9.8, Z = 0 — стоит вертикально.
+X = 0, Y = -9.8, Z = 0 — стоит «вверх ногами».
+
+Фильтр низких частот для сглаживания:
+
+filtered = {"x": 0, "y": 0, "z": 0}
+alpha = 0.2
+
+def smooth(raw):
+    filtered["x"] = alpha * raw["x"] + (1 - alpha) * filtered["x"]
+    filtered["y"] = alpha * raw["y"] + (1 - alpha) * filtered["y"]
+    filtered["z"] = alpha * raw["z"] + (1 - alpha) * filtered["z"]
+    return filtered
+
+================================================================
+14. ANDROID API (api.getAndroid())
+================================================================
+
+Вибрация:
+  vibrate(ms), vibratePattern(pattern), vibrateCancel()
+
+Аудио:
+  audioPlayUrl(url), audioPlayFile(path),
+  audioStop(), audioTone(freq, duration_ms)
+
+Уведомления:
+  notifyShow(title, text), notifyCancel()
+
+Буфер обмена:
+  clipboardGet(), clipboardSet(text)
+
+Открытие:
+  openUrl(url), shareText(text), openSettings(...),
+  startActivity(...), dial(number)
+
+Файлы:
+  filesList(path), filesRead(path), filesWrite(path, data),
+  filesDelete(path), filesExists(path), filesMkdir(path),
+  filesStat(path), filesCopy(src, dst), filesMove(src, dst),
+  filesAppend(path, data), filesWriteBase64, filesReadBase64,
+  filesAbsolute(path), filesShare(path), filesOpenWith(path),
+  pluginFilesDir(),
+  importUriToSandbox(uri), exportSandboxToUri(path)
+
+Assets:
+  assetsList, assetsExists, assetsReadText,
+  assetsReadBase64, assetsDataUri
+
+Камера:
+  hasCamera(), createCameraCaptureTarget(), importCameraFile(...)
+
+Криптография:
+  cryptoHash(algo, data), cryptoHashBytes, cryptoHashFile,
+  cryptoBase64Encode(data), cryptoBase64Decode(data),
+  cryptoHexEncode(data), cryptoHexDecode(data),
+  cryptoRandomHex(len), cryptoUuid()
+
+ИК:
+  irHasEmitter(), irCarrierFrequenciesJson(),
+  irTransmit(freq, pattern)
+
+USB:
+  usbDevicesJson()
+
+Локация:
+  locationLastJson(), locationIsEnabled()
+
+Датчики:
+  sensorsListJson(), sensorStart, sensorStop, sensorStopAll
+
+Батарея:
+  batteryJson()
+
+Разрешения:
+  hasPermission(name), hasFeature(name), featuresJson(),
+  deviceInfoExtendedJson(), connectivityDetailJson()
+
+================================================================
+15. DEVICE API (api.getDevice())
+================================================================
+
+Состояние радио:
+  btIsEnabled, btState, btLeScannerAvailable,
+  btLeAdvertiserAvailable, btSupportsMultipleAdvertisement,
+  btSupportsOffloadedFiltering, btSupportsOffloadedScanBatching,
+  wifiIsEnabled, wifiSetEnabled, wifiOpenSettings,
+  wifiIs5GHzBandSupported, wifiIsP2pSupported,
+  nfcIsAvailable, nfcIsEnabled, nfcOpenSettings,
+  deviceInfoJson()
+
+BLE-сканирование:
+  bleStartScan(scanId, callback)
+  bleStartScanFiltered(scanId, filters, callback)
+  stopBleScan(scanId)
+  stopAllBleScans
+  bleScanResultToJson(...)
+
+BLE-реклама и сервер:
+  bleAdvertiseStart, bleAdvertiseCustom, bleAdvertiseStop
+  bleServerStart, bleServerStop,
+  bleServerNotify, bleServerSendResponse
+
+GATT:
+  gattConnect, gattDisconnect, gattRead, gattWrite,
+  gattWriteNoResponse, gattEnableNotifications, gattRequestMtu,
+  gattReadRssi, gattSetPreferredPhy, gattDiscoverServices,
+  gattServicesJson, gattWriteDescriptor, gattReadDescriptor
+
+Classic Bluetooth:
+  btStartDiscovery, btStopDiscovery, btBondedDevicesJson,
+  btAddress, btName, btSetName, btEnable, btDisable, btScanMode,
+  btDeviceInfoJson, btCreateBond, btRemoveBond, btGetBondState,
+  btConnectRfcomm, btSendRfcomm, btSendRfcommText,
+  btDisconnectRfcomm, btRfcommConnectedJson, btCapabilitiesJson
+
+Wi-Fi и сеть:
+  wifiScanResultsJson, wifiStartScan, wifiConnectionInfoJson,
+  wifiConfiguredNetworksJson, wifiDetailedInfoJson,
+  wifiDhcpInfoJson, wifiChannelsJson, wifiMacAddress,
+  wifiDisconnect, wifiReconnect, wifiAddSuggestion,
+  netInterfacesJson, nsdDiscover, nsdStop, connectivityDetailJson
+
+NFC:
+  nfcCapabilitiesJson, nfcSetTagCallback, nfcLastTagJson,
+  nfcReadNdef, nfcWriteNdef, nfcTransceive,
+  nfcMifareClassicRead, nfcMifareClassicWrite,
+  nfcMifareUltralightRead, nfcMifareUltralightWrite
+
+ИК шторм и глушилка:
+  irStatusJson, irToggleStorm, irToggleJammer
+
+Сетевые утилиты:
+  httpRequest, httpDownload, tcpReachable, pingHost, portScan,
+  wifiP2pDiscover, wifiP2pConnect, wifiP2pDisconnect,
+  wifiP2pGroupInfo
+
+Root (требует доступ):
+  rootAvailable, rootExec, rootReadText, rootWriteText,
+  rootReadBase64, rootWriteBase64, rootList, rootStat,
+  rootMkdir, rootDelete, rootCopy, rootMove, rootChmod,
+  rootChown, rootGetprop, rootSetprop, rootPackages,
+  rootPmInstall, rootPmUninstall, rootPmDisable, rootPmEnable,
+  rootPmGrant, rootPmRevoke, rootForceStop, rootAmStart,
+  rootAmBroadcast, rootSettingsGet, rootSettingsPut,
+  rootIptables, rootIp, rootIfconfig, rootSysctl, rootDmesg,
+  rootLogcat, rootDumpsys, rootInputTap, rootInputSwipe,
+  rootInputText, rootInputKeyevent, rootScreencap,
+  rootScreenrecord, rootWmSize, rootWmDensity, rootSelinux,
+  rootMagiskModules, rootMagiskInstallModule, rootMacSpoof
+
+Shizuku:
+  shizukuAvailable, shizukuHasPermission,
+  shizukuRequestPermission, shizukuExec
+
+================================================================
+16. ОБЁРТКИ SHELL / ROOT / SHIZUKU
+================================================================
+
+self.shell(command)     — команда через Shell.
+self.root(command)      — команда с root.
+self.shizuku(command)   — команда через Shizuku.
+
+Результат — словарь:
+{ok: bool, code: int, out: str, err: str, via: str}
+
+Контракты данных:
+- *Json() → str, затем json.loads.
+- HEX — чётное число шестнадцатеричных символов.
+- callbacks — JSON-строка или примитив.
+- scanId / address — ключ ресурса.
+- Boolean false у действия означает «не поддержано / отказано /
+  не удалось», а не «операция завершилась неуспехом».
+
+================================================================
+17. IR — ФАЙЛЫ, СИГНАЛЫ, ТВ-ПУЛЬТЫ
+================================================================
+
+IR-сигнал — чередование импульсов и пауз несущей частоты,
+обычно 38 кГц.
+
+Форматы хранения:
+
+| Формат | Что хранит | Пример |
+|--------|-----------|--------|
+| RAW    | Длительности импульсов и пауз в мкс | [9000, 4500, 560, 560, 1690, 560] |
+| PARSED | Протокол + адрес + команда | {protocol: "NEC", address: 0x00FF, command: 0x8877} |
+
+Правило: массив чисел → RAW. Есть protocol/address/command → PARSED.
+
+RAW универсален, но занимает много места; применяется, когда протокол
+неизвестен.
+PARSED компактен, но требует поддержки протокола в библиотеке
+(NEC, Sony, RC-5 и др.).
+
+Пример .ir файла (формат Flipper Zero):
+
+RAW:
+{
+  "type": "raw",
+  "frequency": 38000,
+  "data": [9000, 4500, 560, 1690, 560, 560]
+}
+
+PARSED:
+{
+  "type": "parsed",
+  "protocol": "NEC",
+  "address": "00 FF 00 00",
+  "command": "88 77 00 00"
+}
+
+## 17.1 Отправка ИК
+
+api.getAndroid().irHasEmitter()             → bool
+api.getAndroid().irCarrierFrequenciesJson() → JSON-строка со списком частот
+api.getAndroid().irTransmit(freq, pattern)  → bool
+
+freq    — несущая в герцах, обычно 38000.
+pattern — список чередующихся мкс импульсов и пауз.
+
+Пример:
+ok = self.api.getAndroid().irTransmit(
+    38000,
+    [9000, 4500, 560, 1690, 560, 560, 560, 560]
+)
+
+## 17.2 Расширенные IR-возможности
+
+api.ir.record(callback)                — запись с внешнего пульта.
+api.ir.stopRecord()                    — остановить запись.
+api.ir.analyzeFile(path)               — разбор .ir (протокол, частота).
+api.ir.convertToRaw(path)              — конвертировать .ir в RAW-массив.
+api.ir.testSignal(freq, data, repeats) — тестовая отправка с повторами.
+
+## 17.3 Перехват всех ИК-отправок Dolphy
+
+hook_action("infrared.transmit", priority)
+Обработчик: hook_infrared_transmit(payload).
+Payload: name, frequency, pattern, protocol, code, timings, route.
+
+Возврат:
+- None — продолжить без изменений.
+- {"payload": payload} — изменить частоту или паттерн и продолжить
+  штатную отправку.
+- {"handled": True, "result": ok} — плагин сам отправил сигнал,
+  встроенный передатчик пропускается.
+- {"cancel": True} — заблокировать сигнал без отправки.
+
+ИК Шторм вызывает infrared.transmit для каждого сигнала. Payload не
+содержит маршрут, поэтому плагин «только для Шторма» хранит последнее
+событие navigation.
+
+Пример перехвата только Шторма:
+
+class IrStormHook(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.current_route = ""
+
+    def on_plugin_load(self):
+        self.hook_action("infrared.transmit", 100)
+
+    def on_navigation(self, route):
+        self.current_route = str(route) if route else ""
+
+    def hook_infrared_transmit(self, payload):
+        if self.current_route not in ("ir_storm", "other/ir_storm"):
+            return None
+        freq = int(payload.get("frequency", 0))
+        pattern = [int(v) for v in payload.get("pattern", [])]
+        if not pattern:
+            return None
+        ok = self.api.getAndroid().irTransmit(freq, pattern)
+        return {"handled": True, "result": bool(ok)}
+
+Без проверки маршрута перехватывает все ИК-отправки Dolphy.
+
+## 17.4 Свой ИК-передатчик через сервис
+
+provide_service("infrared.transmitter", priority)
+
+Операции:
+service_infrared_transmitter_available(payload)
+  → {"available": True} или {"ok": True} или True
+service_infrared_transmitter_transmit(payload)
+  → {"handled": True, "ok": True}
+
+handled False передаёт управление следующему провайдеру
+или встроенному ConsumerIrManager.
+
+================================================================
+18. АССЕТЫ ПЛАГИНА
+================================================================
+
+asset_path(path) — абсолютный путь внутри приватной папки плагина.
+Используется для Java- и DEX-API.
+
+download_assets(items, callback) — один пакет запросов.
+Элементы: url, path, sizeBytes, maxBytes, sha256, headers.
+callback получает JSON-строку {ok, files}.
+
+apply_asset(type, path, title="") — импорт файла в штатный редактор.
+Типы: bad_hid, ir_remote, qr_audio_html.
+Возвращает разобранный словарь результата.
+
+Каждый путь ограничен приватной папкой плагина. maxBytes задаёт предел
+ответа. sha256 проверяет файл. Если подтверждение не отключено в
+«Настройки плагинов → Безопасность», Dolphy показывает имя плагина,
+число файлов и заявленный общий размер до передачи.
+
+================================================================
+19. DEX И РАБОТА С JAVA
+================================================================
+
+## 19.1 Загрузка DEX
+
+load_dex_base64(module, encoded, sha256="")   → ClassLoader
+load_dex_file(module, path, sha256="")        → ClassLoader
+dex_class(module, class_name)                 → Class или None
+new_dex_instance(module, class_name)          → Object
+api.getDexClassLoader(module)                 → ClassLoader или None
+api.getDependencyClassLoader()                → ClassLoader
+
+Dolphy удаляет пробелы из Base64, декодирует данные, проверяет SHA-256
+и создаёт загрузчик.
+
+На Android 8+ для сырого DEX используется InMemoryDexClassLoader.
+Старые версии и ZIP-контейнеры JAR/APK используют приватный read-only
+файл кодового кеша и DexClassLoader.
+
+Ограничения:
+- .dolphyplugin — до 48 MiB.
+- Декодированный DEX / JAR / APK — до 32 MiB.
+- SHA-256 указывать всегда.
+- DEX выполняется внутри процесса Dolphy с разрешениями приложения.
+
+## 19.2 Экспорт классов и объектов
+
+export_dex_class(name, module, class_name)
+export_app_class(name, class_name)
+export_java_class(name, java_class)
+export_java_object(name, value)
+import_java_class(name)
+import_java_object(name)
+java_exports()
+
+Экспорты — именованные ссылки внутри процесса. Библиотека владеет
+своими классами и объектами. При выгрузке владельца модули и экспорты
+удаляются из реестра.
+
+Имена экспортов уникальны глобально. Полная выгрузка Class после
+обновления возможна только перезапуском процесса.
+
+Пример библиотеки:
+
+class SharedRadioCore(BasePlugin):
+    def on_plugin_load(self):
+        loader = self.load_dex_base64("radio_core",
+                                      DEX_BASE64,
+                                      DEX_SHA256)
+        bridge_class = loader.loadClass("dev.dolphy.radio.RadioBridge")
+        ctor = bridge_class.getDeclaredConstructor()
+        ctor.setAccessible(True)
+        bridge = ctor.newInstance()
+        self.export_java_class("radio.bridge.class", bridge_class)
+        self.export_java_object("radio.bridge", bridge)
+
+    def on_plugin_unload(self):
+        bridge = self.import_java_object("radio.bridge")
+        if bridge is not None:
+            bridge.close()
+
+Потребитель:
+
+__dependencies__ = ["shared_radio_core"]
+
+def on_plugin_load(self):
+    self.bridge = self.import_java_object("radio.bridge")
+    bridge_class = self.import_java_class("radio.bridge.class")
+
+## 19.3 Reflection
+
+find_java_class(class_name)                 → Class или None
+inspect_java_class(java_class)              → dict
+get_java_field(target, field_name)          → Object или None
+set_java_field(target, field_name, value)   → bool
+invoke_java(target, method_name, *args)     → Object или None
+new_java_instance(java_class, *args)        → Object
+
+inspect_java_class возвращает:
+- className
+- унаследованные поля
+- методы
+- конструкторы
+- типы параметров
+- признаки static
+
+Для статического поля или метода в качестве target передаётся Class.
+
+Reflection не устанавливает method hook и не перехватывает будущие
+вызовы. Приватные имена и сигнатуры могут меняться между сборками
+Dolphy.
+
+================================================================
+20. ПРЯМОЙ БРИДЖ (api.*)
+================================================================
+
+api.bleStartScan(scanId, callback, batchMs=350, maxDevices=128)
+api.bleStopScan(scanId)
+api.shellExec / rootExec / shizukuExec / smartExec
+api.getContext / getApplicationContext / getActivity / getClassLoader
+api.getAndroid / getDevice / getPluginId / getDependencies
+api.getDependencyClassLoader
+api.navigate(screenId) / refresh() / toast(text)
+api.getSettingJson(key, fallbackJson) / setSettingJson(key, valueJson)
+api.registerBleMode, api.assetPath, api.downloadAssets, api.applyAsset
+api.findJavaClass, api.inspectJavaClass, api.getJavaField,
+api.setJavaField, api.invokeJava, api.newJavaInstance
+api.release()
+
+Прямые методы бриджа сохраняют Java-типы возврата. Настройки и команды
+обмениваются JSON-текстом.
+
+================================================================
+21. УСТАНОВКА, ОБНОВЛЕНИЕ, ВОССТАНОВЛЕНИЕ
+================================================================
+
+Установка:
+1. Пользователь открывает .dolphyplugin в файловом менеджере и выбирает
+   Dolphy.
+2. Dolphy показывает экран предпросмотра: иконка, автор, версия,
+   описание, обнаруженные и объявленные возможности.
+3. После нажатия «Установить» исходник сохраняется приватно, код
+   запускается (если не активен Безопасный режим).
+
+Повторное открытие того же id обновляет плагин. Закрепление сохраняется.
+
+Enable / disable:
+- Enable запускает runtime.
+- Disable останавливает и удаляет все зарегистрированные модули,
+  настройки, экраны, сервисы и действия.
+
+Pin / share:
+- Pin меняет сортировку в списке плагинов.
+- Share экспортирует исходный текст как application/x-dolphy-plugin.
+
+Delete:
+- Останавливает runtime.
+- Навсегда удаляет исходник, метаданные, регистрации и приватное
+  хранилище настроек.
+
+Безопасный режим:
+- Если приложение закрылось во время работы кода плагина, следующий
+  запуск отключает все плагины и предлагает журнал сбоя.
+- Экран восстановления предлагает «Скопировать лог» или «Отключить
+  Безопасный режим».
+- Сворачивание окна оставляет режим включённым.
+- Пока режим активен, плагины отключены.
+
+================================================================
+22. ОГРАНИЧЕНИЯ
+================================================================
+
+- Файл: .dolphyplugin, UTF-8, до 48 MiB.
+- Декодированный DEX / JAR / APK: до 32 MiB.
+- id: нижний регистр, [a-z0-9_-], до 64 символов.
+- Регистрация hook_action("*") не открывает функции, которых нет
+  в диспетчере Dolphy.
+- Если функции нет в каталоге хуков, перехватить её через публичный
+  API нельзя. Для этого в Kotlin-код Dolphy нужно добавить
+  invokeActionHooks(name, payload) или
+  invokeServices(service, operation, payload).
+- Плагин не перехватывает автоматически любую Kotlin-функцию.
+- Хуки экранов работают на маршрутах Dolphy.
+- Хуки действий и сервисов работают только там, где приложение явно
+  вызывает именованную точку интеграции.
+- Экспорты process-local, при выгрузке владельца удаляются.
+- Полная выгрузка Class после обновления гарантируется только
+  перезапуском процесса.
+- Длительные аппаратные операции (сканирования, GATT, RFCOMM,
+  датчики, аудио, advertising, BLE-серверы, NSD, Wi-Fi P2P) нужно
+  останавливать в on_plugin_disable / on_plugin_unload.
+
+================================================================
+23. ПОЛЕЗНЫЕ ПРИЁМЫ
+================================================================
+
+## 23.1 Универсальный вызов с защитой
+
+def call_api(obj, method, args=None):
+    if obj is None:
+        return None
+    fn = getattr(obj, method, None)
+    if not callable(fn):
+        return None
+    try:
+        return fn(*(args or []))
+    except Exception:
+        return None
+
+## 23.2 Безопасная проверка датчика
+
+def is_sensor_available(type_id):
+    try:
+        sid = api.getAndroid().sensorStart(type_id, lambda d: None)
+        if sid is not None:
+            api.getAndroid().sensorStop(sid)
+            return True
+    except Exception:
+        pass
+    return False
+
+## 23.3 Сглаживание данных
+
+alpha = 0.2
+filtered = {"x": 0, "y": 0, "z": 0}
+
+def smooth(raw):
+    filtered["x"] = alpha * raw["x"] + (1 - alpha) * filtered["x"]
+    filtered["y"] = alpha * raw["y"] + (1 - alpha) * filtered["y"]
+    filtered["z"] = alpha * raw["z"] + (1 - alpha) * filtered["z"]
+    return filtered
+
+## 23.4 Подсчёт высоты по барометру
+
+seaLevel = 1013.25
+altitude = (1 - (pressure / seaLevel) ** 0.1903) * 44330
+
+## 23.5 Компас по вектору вращения
+
+azimuth = math.atan2(
+    2 * (x * y + w * z),
+    w * w + x * x - y * y - z * z
+)
+degrees = (azimuth * 180 / math.pi + 360) % 360
+
+## 23.6 Ограничение длины логов
+
+MAX = 500
+if len(text) > MAX:
+    text = text[:MAX]
+
+## 23.7 Проверка существования модуля
+
+if api.ir and hasattr(api.ir, "record"):
+    api.ir.record(cb)
+
+================================================================
+24. ЧЕК-ЛИСТ КАЧЕСТВА
+================================================================
+
+Синтаксис и импорты:
+- Все импорты на месте (json, math, time).
+- Нет опечаток, незакрытых скобок, неправильных отступов.
+
+Работа с API:
+- Все вызовы api.* обёрнуты в try/except.
+- У всех полей state есть fallback.
+- Нет обращения к None без проверки.
+- Нет мутации state напрямую.
+- Нет несуществующих ui.* и api.*.
+
+Ресурсы:
+- Все таймеры / датчики / BLE-сканы запомнены.
+- Все они остановлены в on_plugin_unload.
+- Все сетевые подключения закрыты.
+- Файлы закрыты после чтения/записи.
+
+UI:
+- Верхний уровень — ui.scaffold.
+- Текст не None.
+- flex — число, не bool.
+- Кнопка всегда с on_click.
+- Длинные списки — lazy_column / lazy_row.
+
+Данные:
+- Нет деления на ноль.
+- Нет выхода за границы массива.
+- Парсинг JSON в try/except.
+- Не сравнивать строки с числами.
+
+Поведение:
+- Защита от повторных нажатий (running / enabled).
+- Флаг self._ready защищает хуки до on_plugin_load.
+- Данные в set_setting, чтобы выжить при kill процесса.
+- Никаких бесконечных циклов и рекурсии без ограничителя.
+
+Хуки и сервисы:
+- Обработчики возвращают корректный формат
+  (None / payload / handled / cancel).
+- Регистрация обёрнута в try/except.
+- Имена методов совпадают с lifecycle.
+
+DEX:
+- SHA-256 указан.
+- Имена экспортов уникальны.
+- Ресурсы закрываются в on_plugin_unload.
+
+================================================================
+25. ПРИМЕР ПОЛНОГО ПЛАГИНА
+================================================================
+
+__id__ = "sensor_lab"
+__name__ = "Sensor Lab"
+__version__ = "1.0.0"
+__author__ = "DCA"
+__description__ = "Учебный плагин: вывод акселерометра"
+__icon__ = "rounded:sensors"
+
+class SensorLab(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.sensor_id = None
+        self._ready = False
+        self.last = {"x": 0.0, "y": 0.0, "z": 0.0, "value": 0.0}
+
+    def on_plugin_load(self):
+        try:
+            self.add_module(
+                title="Sensor Lab",
+                description="Акселерометр, гироскоп",
+                icon="sensors",
+                screen="main",
+                section="PLUGINS",
+                order=10
+            )
+            self._ready = True
+        except Exception:
+            pass
+
+    def screen_main(self, ui, api, state):
+        running = self.sensor_id is not None
+        try:
+            return ui.scaffold(
+                title="Sensor Lab",
+                content=ui.column([
+                    ui.text("X: %.2f" % self.last["x"], "bodyMedium"),
+                    ui.text("Y: %.2f" % self.last["y"], "bodyMedium"),
+                    ui.text("Z: %.2f" % self.last["z"], "bodyMedium"),
+                    ui.text("Value: %.2f" % self.last["value"], "bodySmall"),
+                    ui.row([
+                        ui.button("Старт",
+                                  on_click=self.start,
+                                  enabled=not running,
+                                  fill_max_width=True),
+                        ui.button("Стоп",
+                                  on_click=self.stop,
+                                  enabled=running,
+                                  fill_max_width=True)
+                    ], spacing=8)
+                ], padding=16, spacing=12)
+            )
+        except Exception as e:
+            return ui.scaffold(title="Ошибка", content=ui.text(str(e)))
+
+    def start(self):
+        if self.sensor_id is not None:
+            return
+        try:
+            self.sensor_id = self.api.getAndroid().sensorStart(
+                1, self.on_sensor
+            )
+            if self.sensor_id is None:
+                self.toast("Датчик недоступен")
+                return
+            self.refresh()
+        except Exception as e:
+            self.sensor_id = None
+            try:
+                self.toast("Ошибка: " + str(e))
+            except Exception:
+                pass
+
+    def on_sensor(self, data):
+        try:
+            p = parse_sensor(data)
+            self.last = p
+            self.refresh()
+        except Exception:
+            pass
+
+    def stop(self):
+        try:
+            if self.sensor_id is not None:
+                self.api.getAndroid().sensorStop(self.sensor_id)
+        except Exception:
+            pass
+        self.sensor_id = None
+        try:
+            self.refresh()
+        except Exception:
+            pass
+
+    def on_plugin_unload(self):
+        try:
+            self.api.getAndroid().sensorStopAll()
+        except Exception:
+            pass
+        self.sensor_id = None
+        self._ready = False
+
+def parse_sensor(data):
+    r = {"x": 0.0, "y": 0.0, "z": 0.0, "value": 0.0}
+    if isinstance(data, (list, tuple)) and len(data) >= 3:
+        r["x"], r["y"], r["z"] = data[0], data[1], data[2]
+    elif isinstance(data, dict) and "values" in data and len(data["values"]) >= 3:
+        v = data["values"]
+        r["x"], r["y"], r["z"] = v[0], v[1], v[2]
+    elif isinstance(data, dict) and "x" in data:
+        r["x"] = data.get("x", 0) or 0
+        r["y"] = data.get("y", 0) or 0
+        r["z"] = data.get("z", 0) or 0
+    elif isinstance(data, (int, float)):
+        r["value"] = float(data)
+    elif isinstance(data, dict) and "value" in data:
+        r["value"] = float(data["value"] or 0)
+    return r
+
+================================================================
+КОНЕЦ СПРАВОЧНИКА
+Документация: DCA
+================================================================

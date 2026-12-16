@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Калькулятор на if/else</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+       background:#12141a;font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#f2f4f8}
+  .calc{width:320px;max-width:92vw;padding:16px;background:#1a1d25;border:1px solid #2a2f3a;border-radius:22px}
+  .screen{padding:14px 16px 18px;text-align:right}
+  .hint{height:18px;font-size:13px;color:#6b7385}
+  .out{font-size:42px;font-weight:500;line-height:1.15;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pad{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  button{border:0;border-radius:14px;padding:16px 0;font-size:20px;font-family:inherit;
+         background:#242936;color:#f2f4f8;cursor:pointer;-webkit-tap-highlight-color:transparent}
+  button:active{background:#333a4a}
+  button.fn{background:#2e3442;color:#a8b0c2}
+  button.op{background:#2b3a52;color:#7fb0ff}
+  button.eq{background:#3b6fd4;color:#fff}
+  button.wide{grid-column:span 2}
+</style>
+</head>
+<body>
+<div class="calc">
+  <div class="screen"><div class="hint" id="hint"></div><div class="out" id="out">0</div></div>
+  <div class="pad" id="pad">
+    <button class="fn" data-k="clear">C</button>
+    <button class="fn" data-k="back">⌫</button>
+    <button class="fn" data-k="sign">±</button>
+    <button class="op" data-k="op" data-v="/">÷</button>
+    <button data-k="num" data-v="7">7</button>
+    <button data-k="num" data-v="8">8</button>
+    <button data-k="num" data-v="9">9</button>
+    <button class="op" data-k="op" data-v="*">×</button>
+    <button data-k="num" data-v="4">4</button>
+    <button data-k="num" data-v="5">5</button>
+    <button data-k="num" data-v="6">6</button>
+    <button class="op" data-k="op" data-v="-">−</button>
+    <button data-k="num" data-v="1">1</button>
+    <button data-k="num" data-v="2">2</button>
+    <button data-k="num" data-v="3">3</button>
+    <button class="op" data-k="op" data-v="+">+</button>
+    <button class="wide" data-k="num" data-v="0">0</button>
+    <button data-k="dot">.</button>
+    <button class="eq" data-k="eq">=</button>
+  </div>
+</div>
+<script>
+/* === ENGINE START === */
+var cur = "0", acc = null, op = null, needNew = false, err = false;
+
+function calc(a, b, o) {
+  if (o === "+") { return a + b; }
+  if (o === "-") { return a - b; }
+  if (o === "*") { return a * b; }
+  if (o === "/") { if (b === 0) { return null; } return a / b; }
+  return b;
+}
+
+function fmt(n) {
+  if (n !== n) { return "Ошибка"; }
+  if (!isFinite(n)) { return "Ошибка"; }
+  if (n !== 0 && (Math.abs(n) >= 1e13 || Math.abs(n) < 1e-9)) { return String(n.toExponential(6)); }
+  return String(Math.round(n * 1e10) / 1e10);
+}
+
+function digitCount(s) {
+  var n = 0, i = 0, c;
+  for (i = 0; i < s.length; i++) {
+    c = s.charAt(i);
+    if (c !== "-" && c !== ".") { n = n + 1; }
+  }
+  return n;
+}
+
+function hardReset() {
+  cur = "0"; acc = null; op = null; needNew = false; err = false;
+}
+
+function setError() {
+  cur = "Ошибка"; acc = null; op = null; needNew = true; err = true;
+}
+
+function digit(d) {
+  if (err) { hardReset(); }
+  if (needNew) { cur = d; needNew = false; return; }
+  if (cur === "0") { cur = d; return; }
+  if (cur === "-0") { cur = "-" + d; return; }
+  if (digitCount(cur) >= 15) { return; }
+  cur = cur + d;
+}
+
+function dot() {
+  if (err) { hardReset(); }
+  if (needNew) { cur = "0."; needNew = false; return; }
+  if (cur.indexOf(".") >= 0) { return; }
+  cur = cur + ".";
+}
+
+function pressOp(o) {
+  if (err) { return; }
+  if (op !== null && !needNew) {
+    var r = calc(acc, parseFloat(cur), op);
+    if (r === null) { setError(); return; }
+    acc = r; cur = fmt(r);
+  } else if (op === null || !needNew) {
+    acc = parseFloat(cur);
+  }
+  op = o; needNew = true;
+}
+
+function equals() {
+  if (err) { return; }
+  if (op !== null) {
+    var r = calc(acc, parseFloat(cur), op);
+    if (r === null) { setError(); return; }
+    acc = null; op = null; cur = fmt(r); needNew = true;
+  } else {
+    cur = fmt(parseFloat(cur)); needNew = true;
+  }
+}
+
+function back() {
+  if (err) { hardReset(); return; }
+  if (needNew) { cur = "0"; needNew = false; return; }
+  if (cur.length <= 1) { cur = "0"; return; }
+  cur = cur.slice(0, cur.length - 1);
+  if (cur === "-") { cur = "0"; }
+}
+
+function sign() {
+  if (err) { return; }
+  if (cur.charAt(0) === "-") { cur = cur.slice(1); return; }
+  if (cur === "0") { return; }
+  cur = "-" + cur;
+}
+
+function press(k, v) {
+  if (k === "num") { digit(v); }
+  else if (k === "dot") { dot(); }
+  else if (k === "op") { pressOp(v); }
+  else if (k === "eq") { equals(); }
+  else if (k === "clear") { hardReset(); }
+  else if (k === "back") { back(); }
+  else if (k === "sign") { sign(); }
+  render();
+}
+/* === ENGINE END === */
+
+function render() {
+  var out = document.getElementById("out");
+  var hint = document.getElementById("hint");
+  if (!out) { return; }
+  out.textContent = cur;
+  if (err) { hint.textContent = "деление на ноль"; return; }
+  if (op === null) { hint.textContent = ""; return; }
+  var sym = op;
+  if (op === "*") { sym = "×"; }
+  if (op === "/") { sym = "÷"; }
+  if (op === "-") { sym = "−"; }
+  hint.textContent = fmt(acc) + " " + sym;
+}
+
+var pad = document.getElementById("pad");
+if (pad) {
+  pad.addEventListener("click", function (e) {
+    var b = e.target;
+    if (!b || !b.getAttribute) { return; }
+    var k = b.getAttribute("data-k");
+    var v = b.getAttribute("data-v");
+    if (!k) { return; }
+    press(k, v);
+  });
+}
+
+document.addEventListener("keydown", function (e) {
+  var k = e.key;
+  if (k >= "0" && k <= "9") { press("num", k); return; }
+  if (k === "." || k === ",") { press("dot"); return; }
+  if (k === "+") { press("op", "+"); return; }
+  if (k === "-") { press("op", "-"); return; }
+  if (k === "*" || k === "x") { press("op", "*"); return; }
+  if (k === "/") { e.preventDefault(); press("op", "/"); return; }
+  if (k === "Enter" || k === "=") { press("eq"); return; }
+  if (k === "Backspace") { press("back"); return; }
+  if (k === "Escape") { press("clear"); return; }
+});
+
+render();
+</script>
+</body>
+</html>

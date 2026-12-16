@@ -1,0 +1,318 @@
+__id__ = "reboot_shizuku"
+__name__ = "Reboot (Shizuku)"
+__version__ = "1.2"
+__author__ = "DCA"
+__description__ = "Reboot the device via Shizuku"
+__icon__ = "restart_alt"
+
+
+class RebootShizukuPlugin(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self._ready = False
+        self._running = False
+        self._dialog_stage = 0        # 0 — none, 1 — first warning, 2 — final
+        self._last_result = ""
+        self._cache_avail = None
+        self._cache_perm = None
+
+    def on_plugin_load(self):
+        try:
+            self.add_module(
+                title="Reboot (Shizuku)",
+                description="Reboot the device via Shizuku",
+                icon="restart_alt",
+                screen="main",
+                section="PLUGINS",
+                order=0,
+            )
+            self._ready = True
+        except Exception as e:
+            try:
+                self.toast("Load: " + str(e))
+            except Exception:
+                pass
+
+    # ---------- Shizuku ----------
+
+    def _shizuku_available(self, api):
+        if self._cache_avail is not None:
+            return self._cache_avail
+        ok = False
+        try:
+            r = api.getDevice().shizukuAvailable()
+            ok = bool(r) if r is not None else False
+        except Exception:
+            ok = False
+        self._cache_avail = ok
+        return ok
+
+    def _shizuku_has_perm(self, api):
+        if self._cache_perm is not None:
+            return self._cache_perm
+        ok = False
+        try:
+            r = api.getDevice().shizukuHasPermission()
+            ok = bool(r) if r is not None else False
+        except Exception:
+            ok = False
+        self._cache_perm = ok
+        return ok
+
+    def _request_perm(self):
+        try:
+            self.api.getDevice().shizukuRequestPermission()
+        except Exception as e:
+            try:
+                self.toast("Request: " + str(e))
+            except Exception:
+                pass
+        self._cache_perm = None
+        try:
+            self.refresh()
+        except Exception:
+            pass
+
+    # ---------- reboot via Shizuku ----------
+
+    def _run_shizuku(self, cmd):
+        out = {"ok": False, "out": "", "err": ""}
+        try:
+            r = self.shizuku(cmd)
+            if isinstance(r, dict):
+                out["ok"] = bool(r.get("ok"))
+                out["out"] = str(r.get("out", "") or "")
+                out["err"] = str(r.get("err", "") or "")
+            else:
+                out["err"] = "no response from shizuku"
+        except Exception as e:
+            out["err"] = str(e)
+        return out
+
+    # ---------- dialogs / stages ----------
+
+    def _ask_stage1(self):
+        try:
+            self._dialog_stage = 1
+            self.refresh()
+        except Exception:
+            pass
+
+    def _ask_stage2(self):
+        try:
+            self._dialog_stage = 2
+            self.refresh()
+        except Exception:
+            pass
+
+    def _cancel(self):
+        try:
+            self._dialog_stage = 0
+            self.refresh()
+        except Exception:
+            pass
+
+    def _do_reboot(self):
+        if self._running:
+            return
+        self._running = True
+        self._dialog_stage = 0
+        try:
+            try:
+                self._run_shizuku("sync")
+            except Exception:
+                pass
+
+            r = self._run_shizuku("reboot")
+            if not r.get("ok"):
+                r2 = self._run_shizuku("svc power reboot")
+                if r2.get("ok"):
+                    r = r2
+
+            if r.get("ok"):
+                self._last_result = "Reboot started"
+            else:
+                err = (r.get("err") or r.get("out") or "unknown").strip()
+                if len(err) > 100:
+                    err = err[:100]
+                self._last_result = "Error: " + err
+            try:
+                self.toast(self._last_result)
+            except Exception:
+                pass
+        except Exception as e:
+            self._last_result = "Failure: " + str(e)
+            try:
+                self.toast(self._last_result)
+            except Exception:
+                pass
+        finally:
+            self._running = False
+            try:
+                self.refresh()
+            except Exception:
+                pass
+
+    # ---------- screen ----------
+
+    def screen_main(self, ui, api, state):
+        try:
+            if not self._ready:
+                return ui.scaffold(
+                    title="Reboot (Shizuku)",
+                    content=ui.text("Plugin is not loaded yet"),
+                )
+
+            avail = self._shizuku_available(api)
+            perm = avail and self._shizuku_has_perm(api)
+            can_reboot = avail and perm
+
+            rows = [ui.text("Reboot via Shizuku", "titleLarge")]
+            rows.append(ui.spacer(height=8))
+            rows.append(ui.text(
+                "Shizuku: " + ("running" if avail else "not running"),
+                "bodyMedium",
+                color="success" if avail else "muted",
+            ))
+            rows.append(ui.text(
+                "Permission: " + ("granted" if perm else "not granted"),
+                "bodyMedium",
+                color="success" if perm else "muted",
+            ))
+            rows.append(ui.spacer(height=16))
+
+            # Persistent on-screen warning
+            try:
+                rows.append(ui.card([
+                    ui.text("Warning", "titleSmall", color="warning"),
+                    ui.spacer(height=4),
+                    ui.text(
+                        "Rebooting interrupts every app. Unsaved data, "
+                        "drafts, game progress, downloads and active "
+                        "sessions will be lost. The device will not respond "
+                        "to buttons, calls or alarms until it boots again.",
+                        "bodySmall",
+                        color="warning",
+                    ),
+                ], padding=12))
+            except Exception:
+                rows.append(ui.text(
+                    "Warning: rebooting closes all apps.",
+                    "bodySmall",
+                    color="warning",
+                ))
+            rows.append(ui.spacer(height=12))
+
+            if not avail:
+                rows.append(ui.text(
+                    "Start Shizuku (via ADB or Wireless debugging) and "
+                    "grant this plugin access. Without the daemon, reboot "
+                    "is unavailable.",
+                    "bodyMedium",
+                    color="muted",
+                ))
+                rows.append(ui.spacer(height=8))
+                rows.append(ui.button(
+                    "Open Shizuku settings",
+                    on_click=self._open_shizuku_settings,
+                    style="outlined",
+                    fill_max_width=True,
+                ))
+            elif not perm:
+                rows.append(ui.text(
+                    "Shizuku is running, but this plugin has no permission.",
+                    "bodyMedium",
+                    color="muted",
+                ))
+                rows.append(ui.spacer(height=8))
+                rows.append(ui.button(
+                    "Request permission",
+                    on_click=self._request_perm,
+                    style="filled",
+                    fill_max_width=True,
+                ))
+            else:
+                rows.append(ui.button(
+                    "Reboot the device",
+                    on_click=self._ask_stage1,
+                    style="filled",
+                    enabled=not self._running,
+                    fill_max_width=True,
+                ))
+
+            if self._last_result:
+                rows.append(ui.spacer(height=8))
+                rows.append(ui.text(self._last_result, "labelMedium", color="muted"))
+
+            # Two-step confirmation
+            dialog = None
+            stage = int(getattr(self, "_dialog_stage", 0) or 0)
+
+            if stage == 1:
+                dialog = ui.alert_dialog(
+                    show=True,
+                    title="Reboot the device",
+                    message=(
+                        "The phone will be powered off and started again. "
+                        "All apps will close, unsaved data will be lost. "
+                        "Alarms, calls and downloads will be interrupted.\n\n"
+                        "Continue?"
+                    ),
+                    confirm_text="Continue",
+                    dismiss_text="Cancel",
+                    on_confirm=self._ask_stage2,
+                    on_dismiss=self._cancel,
+                    cancelable=True,
+                )
+            elif stage == 2:
+                dialog = ui.alert_dialog(
+                    show=True,
+                    title="Final confirmation",
+                    message=(
+                        "This action will reboot the phone immediately. "
+                        "It cannot be cancelled after tapping.\n\n"
+                        "Tap \"Reboot now\" to run reboot."
+                    ),
+                    confirm_text="Reboot now",
+                    dismiss_text="Cancel",
+                    on_confirm=self._do_reboot,
+                    on_dismiss=self._cancel,
+                    cancelable=True,
+                )
+
+            return ui.scaffold(
+                title="Reboot (Shizuku)",
+                content=ui.column(rows, padding=16, spacing=8),
+                actions=[dialog] if dialog else None,
+            )
+        except Exception as e:
+            try:
+                return ui.scaffold(title="Error", content=ui.text(str(e)))
+            except Exception:
+                return None
+
+    def _open_shizuku_settings(self):
+        try:
+            api = self.api
+            try:
+                api.getAndroid().startActivity(
+                    "moe.shizuku.privileged.api",
+                    "moe.shizuku.privileged.api.SettingsActivity",
+                )
+            except Exception:
+                try:
+                    api.getAndroid().openSettings()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def on_plugin_unload(self):
+        try:
+            self._ready = False
+            self._running = False
+            self._dialog_stage = 0
+            self._cache_avail = None
+            self._cache_perm = None
+        except Exception:
+            pass

@@ -1,0 +1,1572 @@
+__id__ = "plugin_file_builder"
+__name__ = "Plugin Studio"
+__version__ = "2.8.0"
+__author__ = "drujok"
+__icon__ = "rounded:deployed_code"
+__description__ = "Установка плагинов в Dolphy без создания файла, умная склейка из буфера и менеджер .dolphyplugin"
+__permissions__ = ["files", "internet"]
+
+import io
+import json
+import os
+import re
+import tokenize
+
+
+SAVE_PRESETS = [
+    {"id": "download", "label": "Download"},
+    {"id": "dolphy", "label": "Dolphy"},
+    {"id": "documents", "label": "Documents"},
+    {"id": "custom", "label": "Своя папка"}
+]
+
+TEMP_PREFIX = "_quick_install_"
+
+
+class PluginFileBuilder(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.active_tab = 0
+        self.code_text = ""
+        self.file_name = ""
+        self.custom_name = False
+        self.save_mode = "download"
+        self.custom_save_dir = "/storage/emulated/0/Download"
+        self.chunk_count = 0
+        self.manual_edit = False
+        self.import_url = ""
+        self.custom_file_path = ""
+        self.is_downloading = False
+        self.status_message = ""
+        self.status_level = "primary"
+        self.files_status_message = ""
+        self.files_status_level = "primary"
+        self.validation_report = ""
+        self.validation_ok = None
+        self.is_incomplete = False
+        self.manifest_info = {}
+        self.saved_files = []
+        self.hidden_paths = []
+        self.external_files = []
+        self.last_deleted = None
+        self.confirm_delete_all = False
+
+    def on_plugin_load(self):
+        try:
+            saved_mode = self.get_setting("save_mode", "download")
+            if saved_mode in ("download", "dolphy", "documents", "custom"):
+                self.save_mode = saved_mode
+            saved_dir = self.get_setting("custom_save_dir", "/storage/emulated/0/Download")
+            if saved_dir:
+                self.custom_save_dir = str(saved_dir)
+            raw_hidden = self.get_setting("hidden_paths", "[]")
+            if isinstance(raw_hidden, str):
+                parsed = json.loads(raw_hidden)
+                if isinstance(parsed, list):
+                    self.hidden_paths = [str(x) for x in parsed]
+            elif isinstance(raw_hidden, list):
+                self.hidden_paths = [str(x) for x in raw_hidden]
+        except Exception:
+            pass
+        self.cleanup_temp_installs()
+        self.add_module(
+            title="Plugin Studio",
+            description="Установка в Dolphy без файла, склейка кода и сборка .dolphyplugin",
+            icon="rounded:deployed_code",
+            screen="main",
+            section="PLUGINS"
+        )
+        self.reload_saved_files()
+
+    def cleanup_temp_installs(self):
+        android = self.api.getAndroid()
+        try:
+            raw = android.filesList("")
+            for item in self.parse_files_list_raw(raw):
+                name = os.path.basename(str(item.get("name") or item.get("path") or item) if isinstance(item, dict) else str(item))
+                if name.startswith(TEMP_PREFIX) and name.endswith(".dolphyplugin"):
+                    for mname in ("filesDelete", "deleteFile", "filesRemove", "removeFile"):
+                        fn = getattr(android, mname, None)
+                        if fn is not None:
+                            try:
+                                fn(name)
+                            except Exception:
+                                pass
+        except Exception:
+            pass
+        for folder in self.get_cache_dirs():
+            try:
+                if os.path.isdir(folder):
+                    for entry in os.listdir(folder):
+                        if entry.startswith(TEMP_PREFIX) and entry.endswith(".dolphyplugin"):
+                            self.remove_physical_file(os.path.join(folder, entry))
+            except Exception:
+                pass
+
+    def get_cache_dirs(self):
+        dirs = []
+        seen = set()
+        try:
+            ctx = self.api.getContext()
+            if ctx is not None:
+                for fobj in (ctx.getCacheDir(), ctx.getExternalCacheDir()):
+                    if fobj is not None:
+                        p = str(fobj.getAbsolutePath())
+                        if p and p not in seen:
+                            seen.add(p)
+                            dirs.append(p)
+        except Exception:
+            pass
+        return dirs
+
+    def save_hidden_paths(self):
+        try:
+            self.set_setting("hidden_paths", json.dumps(self.hidden_paths[-200:]))
+        except Exception:
+            pass
+
+    def unhide_path(self, path_or_name):
+        target = str(path_or_name or "").strip()
+        if not target:
+            return
+        bname = os.path.basename(target)
+        updated = [p for p in self.hidden_paths if p != target and os.path.basename(p) != bname]
+        if len(updated) != len(self.hidden_paths):
+            self.hidden_paths = updated
+            self.save_hidden_paths()
+
+    def haptic(self, ms=25):
+        try:
+            if self.get_setting("haptic_enabled", True):
+                self.api.getAndroid().vibrate(ms)
+        except Exception:
+            pass
+
+    def get_target_directory(self):
+        if self.save_mode == "download":
+            return "/storage/emulated/0/Download"
+        if self.save_mode == "documents":
+            return "/storage/emulated/0/Documents"
+        if self.save_mode == "custom":
+            raw = str(self.custom_save_dir or "").strip()
+            return raw if raw else "/storage/emulated/0/Download"
+        return ""
+
+    def set_save_location(self, mode):
+        chosen = str(mode or "download")
+        self.save_mode = chosen
+        if chosen == "download":
+            self.custom_save_dir = "/storage/emulated/0/Download"
+        elif chosen == "documents":
+            self.custom_save_dir = "/storage/emulated/0/Documents"
+        try:
+            self.set_setting("save_mode", self.save_mode)
+            self.set_setting("custom_save_dir", self.custom_save_dir)
+        except Exception:
+            pass
+        self.haptic(15)
+        self.toast("Папка: " + (self.get_target_directory() or "Dolphy"))
+        self.refresh()
+
+    def on_save_dir_change(self, value):
+        self.custom_save_dir = str(value or "")
+        try:
+            self.set_setting("custom_save_dir", self.custom_save_dir)
+        except Exception:
+            pass
+
+    def read_full_clipboard(self):
+        parts = []
+        try:
+            context = self.api.getContext()
+            cm = context.getSystemService("clipboard")
+            if cm is not None and cm.hasPrimaryClip():
+                clip = cm.getPrimaryClip()
+                if clip is not None:
+                    count = clip.getItemCount()
+                    for idx in range(count):
+                        item = clip.getItemAt(idx)
+                        if item is not None:
+                            seq = item.coerceToText(context)
+                            if seq is not None:
+                                parts.append(str(seq))
+        except Exception:
+            pass
+        joined = "\n".join(parts)
+        if joined.strip():
+            return joined
+        try:
+            fallback = self.api.getAndroid().clipboardGet()
+            return str(fallback) if fallback is not None else ""
+        except Exception:
+            return ""
+
+    def merge_code_chunks(self, existing, incoming):
+        if not existing:
+            return incoming, 0
+        if not incoming:
+            return existing, 0
+        if existing.endswith(incoming):
+            return existing, -1
+
+        existing_lines = existing.splitlines()
+        incoming_lines = incoming.splitlines()
+        max_check = min(len(existing_lines), len(incoming_lines), 50)
+
+        overlap_lines = 0
+        for k in range(max_check, 0, -1):
+            tail = [line.rstrip() for line in existing_lines[-k:]]
+            head = [line.rstrip() for line in incoming_lines[:k]]
+            if tail == head and any(s.strip() for s in tail):
+                overlap_lines = k
+                break
+
+        if overlap_lines > 0:
+            merged_lines = existing_lines + incoming_lines[overlap_lines:]
+            result = "\n".join(merged_lines)
+            if incoming.endswith("\n"):
+                result += "\n"
+            return result, overlap_lines
+
+        max_char_check = min(len(existing), len(incoming), 2000)
+        overlap_chars = 0
+        for c in range(max_char_check, 12, -1):
+            if existing[-c:] == incoming[:c]:
+                overlap_chars = c
+                break
+
+        if overlap_chars > 0:
+            return existing + incoming[overlap_chars:], 1
+
+        sep = "" if existing.endswith("\n") or incoming.startswith("\n") else "\n"
+        return existing + sep + incoming, 0
+
+    def sanitize_filename(self, raw_name):
+        stem = str(raw_name or "").strip()
+        if stem.lower().endswith(".dolphyplugin"):
+            stem = stem[:-13]
+        stem = re.sub(r'[^a-zA-Z0-9_-]+', '_', stem).strip('_')
+        if not stem:
+            stem = "custom_plugin"
+        return stem[:64] + ".dolphyplugin"
+
+    def parse_manifest(self, code):
+        info = {}
+        for key in ("id", "name", "version", "author", "icon", "description"):
+            pattern = r'(?m)^__' + key + r'__\s*=\s*(?:"""(.*?)"""|\'\'\'(.*?)\'\'\'|"([^"\']*)"|\'([^\']*)\')'
+            match = re.search(pattern, code, re.DOTALL)
+            if match:
+                val = next((g for g in match.groups() if g is not None), "")
+                info[key] = val.strip()
+        perm_match = re.search(r'(?m)^__permissions__\s*=\s*\[([^\]]*)\]', code)
+        if perm_match:
+            perms = re.findall(r'["\']([^"\']+)["\']', perm_match.group(1))
+            info["permissions"] = perms
+        else:
+            info["permissions"] = []
+        return info
+
+    def extract_plugin_id(self, code):
+        info = self.parse_manifest(code)
+        raw_id = info.get("id", "")
+        if not raw_id:
+            return None
+        cleaned = re.sub(r'[^a-z0-9_-]', '_', raw_id.lower()).strip('_')
+        return cleaned[:64] if cleaned else None
+
+    def strip_comments(self, code):
+        slash_prefix = chr(47) * 2
+        raw_lines = code.splitlines(True)
+        cleaned_lines = []
+        for line in raw_lines:
+            if line.lstrip().startswith(slash_prefix):
+                continue
+            cleaned_lines.append(line)
+        source = "".join(cleaned_lines)
+        try:
+            lines = source.splitlines(True)
+            removals = {}
+            for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+                if tok.type == tokenize.COMMENT:
+                    s_row, s_col = tok.start
+                    e_row, e_col = tok.end
+                    if s_row == e_row:
+                        removals.setdefault(s_row - 1, []).append((s_col, e_col))
+            if not removals:
+                return source.strip() + "\n"
+            out_lines = []
+            for idx, line in enumerate(lines):
+                if idx in removals:
+                    spans = sorted(removals[idx], reverse=True)
+                    mutable = line
+                    for sc, ec in spans:
+                        mutable = mutable[:sc] + mutable[ec:]
+                    if mutable.strip() == "" and line.strip().startswith(chr(35)):
+                        continue
+                    ending = "\n" if line.endswith("\n") else ""
+                    mutable = mutable.rstrip(" \t\r\n") + ending
+                    out_lines.append(mutable)
+                else:
+                    out_lines.append(line)
+            res = "".join(out_lines)
+            res = re.sub(r'\n{3,}', '\n\n', res).strip() + "\n"
+            compile(res, "<dolphyplugin>", "exec")
+            return res
+        except Exception:
+            return source.strip() + "\n"
+
+    def analyze_code(self, code):
+        self.manifest_info = self.parse_manifest(code)
+        self.is_incomplete = False
+        warnings = []
+        errors = []
+
+        if not code.strip():
+            self.validation_ok = None
+            self.validation_report = ""
+            return False
+
+        if "id" not in self.manifest_info or not self.manifest_info["id"]:
+            warnings.append("Не указан __id__ (имя возьмётся из файла)")
+        if "name" not in self.manifest_info or not self.manifest_info["name"]:
+            warnings.append("Не указан __name__")
+        if "BasePlugin" not in code:
+            errors.append("Не найден класс наследник BasePlugin")
+        if "on_plugin_load" not in code and "on_load" not in code:
+            warnings.append("Отсутствует метод on_plugin_load")
+
+        try:
+            compile(code, "<dolphyplugin>", "exec")
+        except SyntaxError as err:
+            line_no = err.lineno or 0
+            msg = str(err.msg or "синтаксическая ошибка")
+            lower_msg = msg.lower()
+            if "eof" in lower_msg or "never closed" in lower_msg or "unterminated" in lower_msg:
+                self.is_incomplete = True
+                errors.append("Код неполный (обрыв на строке " + str(line_no) + "): скопируйте остаток и нажмите «+ Доклеить»")
+            else:
+                errors.append("SyntaxError (строка " + str(line_no) + "): " + msg)
+
+        lines_count = len(code.splitlines())
+        chars_count = len(code)
+        parts_label = " | Кусков: " + str(self.chunk_count) if self.chunk_count > 1 else ""
+        summary = "Строк: " + str(lines_count) + " | Симв.: " + str(chars_count) + parts_label
+
+        if errors:
+            self.validation_ok = False
+            self.validation_report = summary + "\n" + "\n".join(errors)
+            return False
+
+        self.validation_ok = True
+        if warnings:
+            self.validation_report = summary + "\nКод целый и готов к установке.\nСоветы: " + "; ".join(warnings)
+        else:
+            self.validation_report = summary + "\nКод полностью собран и проверен!"
+        return True
+
+    def on_tab_select(self, index):
+        self.active_tab = int(index)
+        self.confirm_delete_all = False
+        if self.active_tab == 1:
+            self.scan_external_files()
+        elif self.active_tab == 2:
+            self.files_status_message = ""
+            self.reload_saved_files()
+        self.refresh()
+
+    def on_code_change(self, value):
+        self.code_text = str(value or "")
+
+    def on_name_change(self, value):
+        self.file_name = str(value or "")
+        self.custom_name = bool(self.file_name.strip())
+
+    def on_url_change(self, value):
+        self.import_url = str(value or "")
+
+    def on_custom_path_change(self, value):
+        self.custom_file_path = str(value or "")
+
+    def toggle_manual_edit(self, val):
+        self.manual_edit = bool(val)
+        if not self.manual_edit and self.code_text.strip():
+            self.sync_name_from_code()
+            self.analyze_code(self.code_text)
+        self.refresh()
+
+    def sync_name_from_code(self):
+        if not self.custom_name:
+            detected = self.extract_plugin_id(self.code_text)
+            if detected:
+                self.file_name = detected + ".dolphyplugin"
+
+    def paste_replace(self):
+        clip = self.read_full_clipboard()
+        if not clip.strip():
+            self.status_message = "Буфер обмена пуст"
+            self.status_level = "warning"
+            self.toast("Буфер обмена пуст")
+            self.refresh()
+            return
+
+        self.code_text = clip
+        self.chunk_count = 1
+        self.sync_name_from_code()
+        self.analyze_code(self.code_text)
+        if self.is_incomplete:
+            self.status_message = "Вставлен кусок 1 (" + str(len(clip)) + " симв.). Код неполный — скопируйте продолжение и нажмите «+ Доклеить»"
+            self.status_level = "warning"
+        else:
+            self.status_message = "Код вставлен полностью (" + str(len(clip)) + " симв.)"
+            self.status_level = "success" if self.validation_ok else "error"
+        self.haptic(25)
+        self.toast("Вставлено: " + str(len(clip)) + " симв.")
+        self.refresh()
+
+    def paste_append(self):
+        clip = self.read_full_clipboard()
+        if not clip.strip():
+            self.status_message = "Буфер обмена пуст"
+            self.status_level = "warning"
+            self.toast("Буфер обмена пуст")
+            self.refresh()
+            return
+
+        if not self.code_text.strip():
+            self.paste_replace()
+            return
+
+        merged, overlap = self.merge_code_chunks(self.code_text, clip)
+        if overlap == -1:
+            self.status_message = "В буфере тот же самый фрагмент — скопируйте следующую часть кода"
+            self.status_level = "warning"
+            self.toast("Этот кусок уже добавлен")
+            self.refresh()
+            return
+
+        added_chars = len(merged) - len(self.code_text)
+        self.code_text = merged
+        self.chunk_count += 1
+        self.sync_name_from_code()
+        self.analyze_code(self.code_text)
+
+        overlap_note = " (стык совмещён)" if overlap > 0 else ""
+        if self.is_incomplete:
+            self.status_message = "Доклеен кусок " + str(self.chunk_count) + " (+" + str(added_chars) + " симв.)" + overlap_note + ". Жду продолжение..."
+            self.status_level = "warning"
+        else:
+            self.status_message = "Код полностью склеен из " + str(self.chunk_count) + " кусков (" + str(len(self.code_text)) + " симв.)" + overlap_note
+            self.status_level = "success" if self.validation_ok else "error"
+        self.haptic(30)
+        self.toast("+" + str(added_chars) + " симв.")
+        self.refresh()
+
+    def copy_code_to_clipboard(self):
+        if not self.code_text.strip():
+            self.toast("Нечего копировать")
+            return
+        try:
+            self.api.getAndroid().clipboardSet(self.code_text)
+            self.haptic(20)
+            self.toast("Код скопирован")
+        except Exception as err:
+            self.toast("Ошибка буфера: " + str(err))
+
+    def run_validation_and_clean(self, clean_comments=False):
+        if not self.code_text.strip():
+            self.status_message = "Поле кода пустое"
+            self.status_level = "warning"
+            self.toast("Вставьте код")
+            self.refresh()
+            return
+        if clean_comments:
+            self.code_text = self.strip_comments(self.code_text)
+        self.sync_name_from_code()
+        ok = self.analyze_code(self.code_text)
+        if clean_comments:
+            self.status_message = "Комментарии очищены, код проверен"
+        else:
+            self.status_message = "Проверка пройдена" if ok else "Обнаружены ошибки в коде"
+        self.status_level = "success" if ok else "error"
+        self.haptic(20)
+        self.refresh()
+
+    def clear_editor(self):
+        self.code_text = ""
+        self.file_name = ""
+        self.custom_name = False
+        self.chunk_count = 0
+        self.status_message = ""
+        self.validation_report = ""
+        self.validation_ok = None
+        self.is_incomplete = False
+        self.manifest_info = {}
+        self.haptic(15)
+        self.refresh()
+
+    def read_sandbox_file_safe(self, key):
+        android = self.api.getAndroid()
+        try:
+            raw = android.filesRead(key)
+        except Exception:
+            return None
+        if raw is None:
+            return None
+        text = str(raw)
+        if not text:
+            return None
+        if text.startswith("{") and '"ok"' in text:
+            try:
+                obj = json.loads(text)
+                if isinstance(obj, dict) and obj.get("ok") is False:
+                    return None
+            except Exception:
+                pass
+        return text
+
+    def write_to_dolphy_sandbox(self, filename, code):
+        android = self.api.getAndroid()
+        try:
+            android.filesWrite(filename, code, False)
+        except TypeError:
+            try:
+                android.filesWrite(filename, code)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        check = self.read_sandbox_file_safe(filename)
+        return bool(check and len(check) > 0)
+
+    def trigger_media_scan(self, path_str):
+        try:
+            from android.media import MediaScannerConnection
+            ctx = self.api.getContext()
+            if ctx is not None and path_str:
+                MediaScannerConnection.scanFile(ctx, [path_str], None, None)
+        except Exception:
+            pass
+
+    def prepare_code_for_output(self):
+        code = self.code_text
+        if not code.strip():
+            self.status_message = "Вставьте код плагина"
+            self.status_level = "error"
+            self.toast("Нет кода")
+            self.refresh()
+            return None
+
+        if self.get_setting("auto_strip_comments", False):
+            code = self.strip_comments(code)
+            self.code_text = code
+
+        is_valid = self.analyze_code(code)
+        if not is_valid and self.get_setting("block_on_syntax_error", True):
+            if self.is_incomplete:
+                self.status_message = "Код неполный! Скопируйте остаток и нажмите «+ Доклеить»"
+            else:
+                self.status_message = "Остановлено: исправьте ошибки в коде"
+            self.status_level = "error"
+            self.toast("Код не готов")
+            self.refresh()
+            return None
+
+        return code
+
+    def try_direct_api_install(self, code, plugin_id):
+        for target in (self.api, self.api.getAndroid(), self.api.getDevice()):
+            if target is None:
+                continue
+            for mname in ("installPlugin", "installPluginCode", "loadPluginFromCode", "importPluginCode"):
+                fn = getattr(target, mname, None)
+                if fn is not None:
+                    try:
+                        res = fn(code)
+                        if res is not False:
+                            return True
+                    except TypeError:
+                        try:
+                            res = fn(plugin_id, code)
+                            if res is not False:
+                                return True
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+        return False
+
+    def install_without_saving(self):
+        code = self.prepare_code_for_output()
+        if code is None:
+            return
+
+        detected = self.extract_plugin_id(code)
+        raw_name = self.file_name.strip() or detected or "custom_plugin"
+        clean_name = self.sanitize_filename(raw_name)
+        plugin_id = detected or clean_name[:-13]
+
+        if self.try_direct_api_install(code, plugin_id):
+            self.haptic(40)
+            self.status_message = "Плагин установлен в Dolphy без создания файла!"
+            self.status_level = "success"
+            self.toast("Установлено в Dolphy")
+            self.refresh()
+            return
+
+        temp_name = TEMP_PREFIX + clean_name
+        sandbox_ok = self.write_to_dolphy_sandbox(temp_name, code)
+        temp_cache_path = ""
+        if not sandbox_ok:
+            for cdir in self.get_cache_dirs():
+                try:
+                    os.makedirs(cdir, exist_ok=True)
+                    candidate = os.path.join(cdir, temp_name)
+                    with open(candidate, "w", encoding="utf-8") as f:
+                        f.write(code)
+                    if os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
+                        temp_cache_path = candidate
+                        break
+                except Exception:
+                    continue
+
+        if not sandbox_ok and not temp_cache_path:
+            self.status_message = "Не удалось передать код установщику Dolphy"
+            self.status_level = "error"
+            self.toast("Ошибка установки")
+            self.refresh()
+            return
+
+        android = self.api.getAndroid()
+        try:
+            if sandbox_ok:
+                android.filesOpenWith(temp_name, "application/x-dolphy-plugin")
+            else:
+                android.filesOpenWith(temp_cache_path, "application/x-dolphy-plugin")
+            self.haptic(40)
+            self.status_message = "Открыта установка «" + (self.manifest_info.get("name") or plugin_id) + "» без сохранения файла"
+            self.status_level = "success"
+            self.toast("Установка в Dolphy...")
+        except Exception as err:
+            self.status_message = "Ошибка открытия установщика: " + str(err)
+            self.status_level = "error"
+            self.toast("Не удалось открыть установщик")
+
+        self.refresh()
+
+    def build_plugin_file(self, mode="save"):
+        code = self.prepare_code_for_output()
+        if code is None:
+            return
+
+        raw_name = self.file_name.strip()
+        if not raw_name:
+            detected = self.extract_plugin_id(code)
+            raw_name = detected if detected else "custom_plugin"
+
+        final_name = self.sanitize_filename(raw_name)
+        self.file_name = final_name
+        self.unhide_path(final_name)
+
+        target_dir = self.get_target_directory()
+        external_saved_path = ""
+        external_error = ""
+
+        if target_dir:
+            try:
+                os.makedirs(target_dir, exist_ok=True)
+                full_path = os.path.join(target_dir, final_name)
+                with open(full_path, "w", encoding="utf-8") as f:
+                    f.write(code)
+                if os.path.isfile(full_path) and os.path.getsize(full_path) > 0:
+                    external_saved_path = full_path
+                    self.trigger_media_scan(full_path)
+            except Exception as err:
+                external_error = str(err)
+
+        sandbox_ok = False
+        if self.save_mode == "dolphy" or mode in ("open", "share") or not external_saved_path:
+            sandbox_ok = self.write_to_dolphy_sandbox(final_name, code)
+
+        if not external_saved_path and not sandbox_ok:
+            detail = (" (" + external_error + ")") if external_error else ""
+            self.status_message = "Ошибка записи файла" + detail
+            self.status_level = "error"
+            self.toast("Не удалось создать файл")
+            self.refresh()
+            return
+
+        self.reload_saved_files()
+        self.haptic(40)
+
+        if external_saved_path:
+            self.status_message = "Файл сохранён: " + external_saved_path
+            self.status_level = "success"
+            self.toast("Сохранено: " + final_name)
+        elif target_dir and external_error:
+            self.status_message = "Нет доступа к " + target_dir + " — сохранено в Dolphy: " + final_name
+            self.status_level = "warning"
+            self.toast("Сохранено в Dolphy")
+        else:
+            self.status_message = "Файл создан в Dolphy: " + final_name
+            self.status_level = "success"
+            self.toast("Создан: " + final_name)
+
+        android = self.api.getAndroid()
+        try:
+            if mode == "open":
+                if sandbox_ok:
+                    android.filesOpenWith(final_name, "application/x-dolphy-plugin")
+                elif external_saved_path:
+                    android.filesOpenWith(external_saved_path, "application/x-dolphy-plugin")
+            elif mode == "share" or (target_dir and not external_saved_path and sandbox_ok):
+                if sandbox_ok:
+                    android.filesShare(final_name, "application/x-dolphy-plugin", final_name)
+                elif external_saved_path:
+                    android.filesShare(external_saved_path, "application/x-dolphy-plugin", final_name)
+        except Exception as err:
+            self.toast("Файл создан, но не открыт: " + str(err))
+
+        self.refresh()
+
+    def parse_files_list_raw(self, raw):
+        if raw is None:
+            return []
+        if isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return []
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, list):
+                    return parsed
+                if isinstance(parsed, dict):
+                    for key in ("files", "items", "list", "data"):
+                        if isinstance(parsed.get(key), list):
+                            return parsed[key]
+                    return []
+            except Exception:
+                return [line.strip() for line in text.splitlines() if line.strip()]
+        try:
+            return list(raw)
+        except Exception:
+            return []
+
+    def is_ignored_plugin_file(self, base_name):
+        low = base_name.lower()
+        if not low.endswith(".dolphyplugin"):
+            return True
+        if low.startswith(TEMP_PREFIX):
+            return True
+        if low == "plugin_file_builder.dolphyplugin":
+            return True
+        return False
+
+    def is_path_hidden(self, path_str, file_name):
+        if path_str in self.hidden_paths:
+            return True
+        if file_name in self.hidden_paths:
+            return True
+        return False
+
+    def reload_saved_files(self):
+        android = self.api.getAndroid()
+        records = []
+        seen_paths = set()
+
+        for call_arg in ("", None):
+            try:
+                raw = android.filesList(call_arg) if call_arg is not None else android.filesList()
+                items = self.parse_files_list_raw(raw)
+                for item in items:
+                    if isinstance(item, dict):
+                        raw_path = str(item.get("path") or item.get("name") or "").strip()
+                        base_name = os.path.basename(raw_path) if raw_path else str(item.get("name") or "").strip()
+                    else:
+                        raw_path = str(item).strip()
+                        base_name = os.path.basename(raw_path)
+                    if self.is_ignored_plugin_file(base_name):
+                        continue
+                    read_key = raw_path if raw_path else base_name
+                    if self.is_path_hidden(read_key, base_name):
+                        continue
+                    norm_key = "sb:" + read_key
+                    if norm_key in seen_paths:
+                        continue
+                    seen_paths.add(norm_key)
+
+                    content = self.read_sandbox_file_safe(read_key)
+                    if content is None and base_name != read_key:
+                        content = self.read_sandbox_file_safe(base_name)
+
+                    if not content or len(content.strip()) == 0:
+                        continue
+
+                    meta = self.parse_manifest(content)
+                    size_bytes = len(content.encode("utf-8"))
+                    records.append({
+                        "file": base_name,
+                        "path": read_key,
+                        "location": "Dolphy",
+                        "is_sandbox": True,
+                        "title": meta.get("name") or base_name,
+                        "id": meta.get("id") or "-",
+                        "version": meta.get("version") or "1.0.0",
+                        "size": size_bytes
+                    })
+                if items:
+                    break
+            except Exception:
+                continue
+
+        scan_dirs = [
+            ("/storage/emulated/0/Download", "Download"),
+            ("/storage/emulated/0/Documents", "Documents"),
+            ("/storage/emulated/0/Pydroid3", "Pydroid3")
+        ]
+
+        custom_dir = str(self.custom_save_dir or "").strip()
+        if custom_dir and all(custom_dir != d[0] for d in scan_dirs):
+            scan_dirs.insert(0, (custom_dir, os.path.basename(custom_dir) or "Папка"))
+
+        for folder_path, folder_label in scan_dirs:
+            try:
+                if not os.path.isdir(folder_path):
+                    continue
+                for entry in os.listdir(folder_path):
+                    if self.is_ignored_plugin_file(entry):
+                        continue
+                    full_p = os.path.join(folder_path, entry)
+                    if self.is_path_hidden(full_p, entry):
+                        continue
+                    if not os.path.exists(full_p) or not os.path.isfile(full_p):
+                        continue
+                    real_p = os.path.realpath(full_p)
+                    if real_p in seen_paths or full_p in seen_paths:
+                        continue
+                    seen_paths.add(real_p)
+                    seen_paths.add(full_p)
+
+                    size_bytes = 0
+                    try:
+                        size_bytes = os.path.getsize(full_p)
+                    except Exception:
+                        size_bytes = 0
+
+                    if size_bytes <= 0:
+                        continue
+
+                    content = ""
+                    readable = False
+                    try:
+                        with open(full_p, "r", encoding="utf-8", errors="replace") as f:
+                            content = f.read()
+                        readable = len(content.strip()) > 0
+                    except Exception:
+                        readable = False
+
+                    meta = self.parse_manifest(content) if readable else {}
+                    records.append({
+                        "file": entry,
+                        "path": full_p,
+                        "location": folder_label,
+                        "is_sandbox": False,
+                        "title": meta.get("name") or entry,
+                        "id": meta.get("id") or "-",
+                        "version": meta.get("version") or "1.0.0",
+                        "size": size_bytes
+                    })
+            except Exception:
+                continue
+
+        records.sort(key=lambda x: (x["file"], x["location"]))
+        self.saved_files = records
+
+    def get_record_content(self, rec):
+        if rec.get("is_sandbox"):
+            return self.read_sandbox_file_safe(rec["path"]) or self.read_sandbox_file_safe(rec["file"])
+        fpath = rec.get("path", "")
+        if fpath and os.path.isfile(fpath):
+            try:
+                with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                    return f.read()
+            except Exception:
+                return None
+        return None
+
+    def open_record_by_index(self, index):
+        idx = int(index)
+        if idx < 0 or idx >= len(self.saved_files):
+            return
+        rec = self.saved_files[idx]
+        content = self.get_record_content(rec)
+        if not content:
+            self.files_status_message = "Файл недоступен: " + rec["file"]
+            self.files_status_level = "error"
+            self.reload_saved_files()
+            self.refresh()
+            return
+
+        fname = rec["file"]
+        self.write_to_dolphy_sandbox(fname, content)
+        android = self.api.getAndroid()
+        try:
+            android.filesOpenWith(fname, "application/x-dolphy-plugin")
+        except Exception:
+            try:
+                android.filesShare(fname, "application/x-dolphy-plugin", fname)
+            except Exception as err:
+                self.toast("Ошибка открытия: " + str(err))
+
+    def share_record_by_index(self, index):
+        idx = int(index)
+        if idx < 0 or idx >= len(self.saved_files):
+            return
+        rec = self.saved_files[idx]
+        content = self.get_record_content(rec)
+        if not content:
+            self.files_status_message = "Файл недоступен: " + rec["file"]
+            self.files_status_level = "error"
+            self.reload_saved_files()
+            self.refresh()
+            return
+
+        fname = rec["file"]
+        self.write_to_dolphy_sandbox(fname, content)
+        try:
+            self.api.getAndroid().filesShare(fname, "application/x-dolphy-plugin", fname)
+        except Exception as err:
+            self.toast("Ошибка отправки: " + str(err))
+
+    def edit_record_by_index(self, index):
+        idx = int(index)
+        if idx < 0 or idx >= len(self.saved_files):
+            return
+        rec = self.saved_files[idx]
+        content = self.get_record_content(rec)
+        if not content:
+            self.files_status_message = "Не удалось прочитать файл: " + rec["file"]
+            self.files_status_level = "error"
+            self.reload_saved_files()
+            self.refresh()
+            return
+
+        self.code_text = str(content)
+        self.file_name = rec["file"]
+        self.custom_name = True
+        self.chunk_count = 1
+        self.analyze_code(self.code_text)
+        self.active_tab = 0
+        self.status_message = "Загружен для редактирования: " + rec["file"]
+        self.status_level = "primary"
+        self.haptic(20)
+        self.refresh()
+
+    def remove_via_mediastore(self, full_path, file_name):
+        try:
+            ctx = self.api.getContext()
+            if ctx is None:
+                return
+            resolver = ctx.getContentResolver()
+            from android.provider import MediaStore
+            uris = [MediaStore.Files.getContentUri("external")]
+            try:
+                uris.append(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+            except Exception:
+                pass
+            for uri in uris:
+                try:
+                    if full_path:
+                        resolver.delete(uri, "_data=?", [full_path])
+                except Exception:
+                    pass
+                try:
+                    if file_name:
+                        resolver.delete(uri, "_display_name=?", [file_name])
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def remove_physical_file(self, path_str):
+        if not path_str:
+            return True
+        try:
+            if os.path.exists(path_str):
+                os.chmod(path_str, 0o777)
+                os.remove(path_str)
+        except Exception:
+            pass
+        try:
+            from java.io import File as JavaFile
+            jf = JavaFile(path_str)
+            if jf.exists():
+                jf.setWritable(True)
+                jf.delete()
+        except Exception:
+            pass
+        self.remove_via_mediastore(path_str, os.path.basename(path_str))
+        self.trigger_media_scan(path_str)
+        return not os.path.exists(path_str)
+
+    def perform_delete_record(self, rec):
+        android = self.api.getAndroid()
+        fname = rec.get("file", "")
+        fpath = rec.get("path", "")
+        is_sb = bool(rec.get("is_sandbox"))
+
+        backup_content = self.get_record_content(rec)
+
+        for candidate in (fpath, fname):
+            if not candidate:
+                continue
+            for mname in ("filesDelete", "deleteFile", "filesRemove", "removeFile"):
+                fn = getattr(android, mname, None)
+                if fn is not None:
+                    try:
+                        fn(candidate)
+                    except Exception:
+                        pass
+
+        physically_gone = True
+        if fpath and fpath.startswith("/"):
+            physically_gone = self.remove_physical_file(fpath)
+
+        for entry in (fpath, fname):
+            if entry and entry not in self.hidden_paths:
+                self.hidden_paths.append(entry)
+        self.save_hidden_paths()
+
+        if self.file_name == fname:
+            self.file_name = ""
+            self.custom_name = False
+
+        if backup_content:
+            self.last_deleted = {
+                "file": fname,
+                "path": fpath,
+                "is_sandbox": is_sb,
+                "content": str(backup_content)
+            }
+        return physically_gone
+
+    def delete_record_by_index(self, index):
+        idx = int(index)
+        if idx < 0 or idx >= len(self.saved_files):
+            return
+        self.confirm_delete_all = False
+        rec = self.saved_files[idx]
+        fname = rec.get("file", "")
+        phys_ok = self.perform_delete_record(rec)
+        self.reload_saved_files()
+        if phys_ok:
+            self.files_status_message = "Удалён: " + fname
+            self.files_status_level = "success"
+        else:
+            self.files_status_message = "Убран из списка: " + fname + " (оригинал в памяти защищён Android)"
+            self.files_status_level = "warning"
+        self.haptic(30)
+        self.toast("Удалён: " + fname)
+        self.refresh()
+
+    def delete_all_records(self):
+        if not self.saved_files:
+            return
+        if not self.confirm_delete_all:
+            self.confirm_delete_all = True
+            self.files_status_message = "Нажмите кнопку ещё раз, чтобы очистить весь список"
+            self.files_status_level = "warning"
+            self.haptic(20)
+            self.refresh()
+            return
+        self.confirm_delete_all = False
+        items = list(self.saved_files)
+        count = len(items)
+        for rec in items:
+            self.perform_delete_record(rec)
+        self.reload_saved_files()
+        self.files_status_message = "Удалено файлов: " + str(count)
+        self.files_status_level = "success"
+        self.haptic(40)
+        self.toast("Список очищен (" + str(count) + ")")
+        self.refresh()
+
+    def restore_last_deleted(self):
+        item = self.last_deleted
+        if not item:
+            return
+        self.last_deleted = None
+        fname = item["file"]
+        fpath = item["path"]
+        content = item["content"]
+        self.unhide_path(fpath)
+        self.unhide_path(fname)
+        restored = False
+        if not item.get("is_sandbox") and fpath.startswith("/"):
+            try:
+                os.makedirs(os.path.dirname(fpath), exist_ok=True)
+                with open(fpath, "w", encoding="utf-8") as f:
+                    f.write(content)
+                restored = os.path.isfile(fpath)
+                if restored:
+                    self.trigger_media_scan(fpath)
+            except Exception:
+                restored = False
+        if not restored:
+            restored = self.write_to_dolphy_sandbox(fname, content)
+        self.reload_saved_files()
+        self.files_status_message = "Восстановлен: " + fname if restored else "Не удалось восстановить"
+        self.files_status_level = "success" if restored else "error"
+        self.refresh()
+
+    def scan_external_files(self):
+        found = []
+        seen_paths = set()
+        folders = [
+            "/storage/emulated/0/Download",
+            "/storage/emulated/0/Documents",
+            "/storage/emulated/0/Pydroid3",
+            "/storage/emulated/0"
+        ]
+        for folder in folders:
+            try:
+                if not os.path.isdir(folder):
+                    continue
+                for entry in os.listdir(folder):
+                    low = entry.lower()
+                    if low.startswith(TEMP_PREFIX):
+                        continue
+                    if not (low.endswith(".py") or low.endswith(".txt") or low.endswith(".dolphyplugin")):
+                        continue
+                    full_path = os.path.join(folder, entry)
+                    if full_path in seen_paths or not os.path.isfile(full_path):
+                        continue
+                    seen_paths.add(full_path)
+                    st = os.stat(full_path)
+                    if 0 < st.st_size <= 2 * 1024 * 1024:
+                        found.append({
+                            "name": entry,
+                            "path": full_path,
+                            "folder": os.path.basename(folder),
+                            "size": st.st_size,
+                            "mtime": st.st_mtime
+                        })
+            except Exception:
+                continue
+        found.sort(key=lambda x: x["mtime"], reverse=True)
+        self.external_files = found[:25]
+
+    def load_external_file(self, path):
+        target = str(path or "").strip()
+        if not target:
+            self.toast("Укажите путь к файлу")
+            return
+        try:
+            with open(target, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read()
+        except Exception as err:
+            self.status_message = "Нет доступа к файлу: " + str(err)
+            self.status_level = "error"
+            self.toast("Ошибка чтения файла")
+            self.refresh()
+            return
+
+        if not content.strip():
+            self.toast("Файл пустой")
+            return
+
+        self.code_text = content
+        self.chunk_count = 1
+        self.custom_name = False
+        self.sync_name_from_code()
+        if not self.file_name:
+            self.file_name = self.sanitize_filename(os.path.basename(target))
+        self.analyze_code(self.code_text)
+        self.active_tab = 0
+        self.status_message = "Загружен файл: " + os.path.basename(target) + " (" + str(len(content)) + " симв.)"
+        self.status_level = "success" if self.validation_ok else "warning"
+        self.haptic(30)
+        self.toast("Файл загружен")
+        self.refresh()
+
+    def fetch_from_url(self):
+        url = self.import_url.strip()
+        if not url:
+            self.toast("Введите ссылку на файл")
+            return
+        if not url.startswith("http://") and not url.startswith("https://"):
+            url = "https://" + url
+            self.import_url = url
+        self.is_downloading = True
+        self.status_message = "Загрузка кода по ссылке..."
+        self.status_level = "primary"
+        self.refresh()
+        self.api.getDevice().httpRequest("GET", url, None, None, self.on_url_loaded)
+
+    def on_url_loaded(self, *args):
+        self.is_downloading = False
+        raw_response = args[-1] if args else ""
+        text = str(raw_response or "")
+        body = text
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                if parsed.get("ok") is False:
+                    self.status_message = "Ошибка загрузки: " + str(parsed.get("error") or parsed.get("status") or "неизвестно")
+                    self.status_level = "error"
+                    self.refresh()
+                    return
+                if "body" in parsed:
+                    body = str(parsed["body"] or "")
+        except Exception:
+            pass
+
+        if not body.strip():
+            self.status_message = "Получен пустой ответ по ссылке"
+            self.status_level = "error"
+            self.refresh()
+            return
+
+        self.code_text = body
+        self.chunk_count = 1
+        self.custom_name = False
+        self.sync_name_from_code()
+        self.analyze_code(self.code_text)
+        self.active_tab = 0
+        self.status_message = "Код загружен по ссылке (" + str(len(body)) + " симв.)"
+        self.status_level = "success" if self.validation_ok else "warning"
+        self.haptic(30)
+        self.toast("Код загружен")
+        self.refresh()
+
+    def toggle_setting(self, key, val):
+        self.set_setting(key, bool(val))
+        self.refresh()
+
+    def build_code_preview_text(self):
+        lines = self.code_text.splitlines()
+        total = len(lines)
+        if total <= 30:
+            numbered = [str(i + 1).rjust(3) + " | " + lines[i] for i in range(total)]
+            return "\n".join(numbered)
+        head = [str(i + 1).rjust(3) + " | " + lines[i] for i in range(12)]
+        tail = [str(i + 1).rjust(3) + " | " + lines[i] for i in range(total - 12, total)]
+        skipped = "    ... скрыто строк: " + str(total - 24) + " (всего " + str(total) + ") ..."
+        return "\n".join(head + [skipped] + tail)
+
+    def format_preset_label(self, preset):
+        prefix = "✓ " if self.save_mode == preset["id"] else ""
+        return prefix + preset["label"]
+
+    def build_editor_tab(self, ui):
+        cards = []
+
+        if self.status_message:
+            cards.append(
+                ui.card([
+                    ui.row([
+                        ui.icon("warning" if self.status_level == "warning" else ("error" if self.status_level == "error" else "check_circle"), size=20, tint=self.status_level),
+                        ui.text(self.status_message, "titleSmall", self.status_level)
+                    ], spacing=8)
+                ], padding=12)
+            )
+
+        target_dir = self.get_target_directory()
+        location_caption = ("Папка для сохранения: " + target_dir) if target_dir else "Папка для сохранения: хранилище Dolphy"
+
+        p0 = SAVE_PRESETS[0]
+        p1 = SAVE_PRESETS[1]
+        p2 = SAVE_PRESETS[2]
+        p3 = SAVE_PRESETS[3]
+
+        action_items = [
+            ui.row([
+                ui.button("Вставить", self.paste_replace),
+                ui.button("+ Доклеить", self.paste_append),
+                ui.icon_button("delete_sweep", self.clear_editor)
+            ], spacing=8, fill_max_width=True),
+            ui.spacer(height=10),
+            ui.bounce_button("Установить в Dolphy (без файла)", self.install_without_saving),
+            ui.spacer(height=10),
+            ui.text_field(
+                value=self.file_name,
+                on_change=self.on_name_change,
+                label="Имя файла (если сохранять на диск)",
+                single_line=True,
+                fill_max_width=True
+            ),
+            ui.spacer(height=6),
+            ui.row([
+                ui.button(self.format_preset_label(p0), lambda: self.set_save_location("download")),
+                ui.button(self.format_preset_label(p1), lambda: self.set_save_location("dolphy"))
+            ], spacing=8, fill_max_width=True),
+            ui.spacer(height=6),
+            ui.row([
+                ui.button(self.format_preset_label(p2), lambda: self.set_save_location("documents")),
+                ui.button(self.format_preset_label(p3), lambda: self.set_save_location("custom"))
+            ], spacing=8, fill_max_width=True),
+            ui.spacer(height=4),
+            ui.text(location_caption, "bodySmall", "muted")
+        ]
+
+        if self.save_mode == "custom":
+            action_items.append(ui.spacer(height=6))
+            action_items.append(
+                ui.text_field(
+                    value=self.custom_save_dir,
+                    on_change=self.on_save_dir_change,
+                    label="/storage/emulated/0/Download/Plugins",
+                    single_line=True,
+                    fill_max_width=True
+                )
+            )
+
+        action_items.extend([
+            ui.spacer(height=8),
+            ui.row([
+                ui.button("Сохранить файл", lambda: self.build_plugin_file("save")),
+                ui.button("Поделиться", lambda: self.build_plugin_file("share"))
+            ], spacing=8, fill_max_width=True)
+        ])
+        cards.append(ui.card(action_items, padding=14))
+
+        preview_children = [
+            ui.text("Код и проверка", "titleMedium"),
+            ui.spacer(height=6),
+            ui.row([
+                ui.button("Проверить", lambda: self.run_validation_and_clean(False)),
+                ui.button("Без комм.", lambda: self.run_validation_and_clean(True)),
+                ui.icon_button("content_copy", self.copy_code_to_clipboard)
+            ], spacing=6, fill_max_width=True)
+        ]
+
+        if self.manifest_info:
+            title_val = self.manifest_info.get("name") or "Без названия"
+            id_val = self.manifest_info.get("id") or "нет __id__"
+            ver_val = self.manifest_info.get("version") or "1.0.0"
+            perms = self.manifest_info.get("permissions") or []
+            perm_str = ", ".join(perms) if perms else "нет"
+            preview_children.append(ui.spacer(height=4))
+            preview_children.append(ui.text(title_val + " v" + ver_val + "  •  ID: " + id_val + "  •  Права: " + perm_str, "bodySmall", "muted"))
+
+        if self.validation_report:
+            preview_children.append(ui.spacer(height=6))
+            preview_children.append(ui.text(self.validation_report, "bodySmall", "success" if self.validation_ok else "error"))
+
+        if self.code_text.strip():
+            preview_children.append(ui.spacer(height=8))
+            preview_children.append(ui.log_panel(self.build_code_preview_text(), max_height=160))
+
+        preview_children.append(ui.spacer(height=6))
+        preview_children.append(
+            ui.switch(
+                checked=self.manual_edit,
+                on_change=self.toggle_manual_edit,
+                title="Ручное редактирование текста",
+                subtitle="Открыть полное поле ввода (для мелких правок)"
+            )
+        )
+
+        if self.manual_edit:
+            preview_children.append(ui.spacer(height=6))
+            preview_children.append(
+                ui.text_field(
+                    value=self.code_text,
+                    on_change=self.on_code_change,
+                    label="Редактирование кода Python...",
+                    single_line=False,
+                    fill_max_width=True
+                )
+            )
+
+        cards.append(ui.card(preview_children, padding=14))
+
+        cards.append(
+            ui.card([
+                ui.text("Параметры сборки", "titleSmall"),
+                ui.spacer(height=4),
+                ui.switch(
+                    checked=self.get_setting("auto_strip_comments", False),
+                    on_change=lambda v: self.toggle_setting("auto_strip_comments", v),
+                    title="Очищать комментарии при сборке",
+                    subtitle="Удалять комментарии перед установкой и записью"
+                ),
+                ui.switch(
+                    checked=self.get_setting("block_on_syntax_error", True),
+                    on_change=lambda v: self.toggle_setting("block_on_syntax_error", v),
+                    title="Защита от неполного / битого кода",
+                    subtitle="Блокировать установку при обрыве или SyntaxError"
+                ),
+                ui.switch(
+                    checked=self.get_setting("haptic_enabled", True),
+                    on_change=lambda v: self.toggle_setting("haptic_enabled", v),
+                    title="Виброотклик",
+                    subtitle="Тактильная отдача при склейке и установке"
+                )
+            ], padding=14)
+        )
+
+        return cards
+
+    def build_import_tab(self, ui):
+        cards = [
+            ui.card([
+                ui.text("Импорт файла из памяти / Pydroid", "titleMedium"),
+                ui.text("Обходит любые ограничения буфера обмена: выберите файл .py, .txt или .dolphyplugin из Download, Documents или Pydroid3.", "bodySmall", "muted"),
+                ui.spacer(height=8),
+                ui.text_field(
+                    value=self.custom_file_path,
+                    on_change=self.on_custom_path_change,
+                    label="/storage/emulated/0/Download/my_plugin.py",
+                    single_line=True,
+                    fill_max_width=True
+                ),
+                ui.spacer(height=8),
+                ui.row([
+                    ui.button("Открыть по пути", lambda: self.load_external_file(self.custom_file_path)),
+                    ui.button("Обновить список", lambda: (self.scan_external_files(), self.refresh()))
+                ], spacing=8, fill_max_width=True)
+            ], padding=14)
+        ]
+
+        if self.external_files:
+            file_rows = [
+                ui.text("Найденные файлы на устройстве", "titleSmall"),
+                ui.spacer(height=4)
+            ]
+            for item in self.external_files:
+                kb = round(item["size"] / 1024.0, 1)
+                desc = item["folder"] + "  •  " + str(kb) + " КБ"
+                p = item["path"]
+                file_rows.append(
+                    ui.function_row(
+                        title=item["name"],
+                        description=desc,
+                        icon="description",
+                        icon_tint="primary",
+                        on_click=lambda target=p: self.load_external_file(target)
+                    )
+                )
+            cards.append(ui.card(file_rows, padding=12))
+        else:
+            cards.append(
+                ui.card([
+                    ui.text("Файлы в Download / Pydroid3 не найдены", "titleSmall"),
+                    ui.text("Сохраните скрипт в папку Download или укажите полный путь выше.", "bodySmall", "muted")
+                ], padding=14)
+            )
+
+        url_children = [
+            ui.text("Загрузка по прямой ссылке (URL)", "titleSmall"),
+            ui.spacer(height=6),
+            ui.text_field(
+                value=self.import_url,
+                on_change=self.on_url_change,
+                label="https://raw.githubusercontent.com/.../plugin.dolphyplugin",
+                single_line=True,
+                fill_max_width=True
+            ),
+            ui.spacer(height=8)
+        ]
+        if self.is_downloading:
+            url_children.append(ui.linear_progress())
+        else:
+            url_children.append(ui.button("Загрузить код по URL", self.fetch_from_url, fill_max_width=True))
+        cards.append(ui.card(url_children, padding=14))
+
+        return cards
+
+    def build_files_tab(self, ui):
+        header_items = [
+            ui.row([
+                ui.text("Сохранённые файлы (" + str(len(self.saved_files)) + ")", "titleMedium"),
+                ui.icon_button("refresh", lambda: (self.reload_saved_files(), self.refresh()))
+            ], spacing=8, fill_max_width=True)
+        ]
+        if self.saved_files:
+            del_label = "Подтвердить удаление (" + str(len(self.saved_files)) + ")" if self.confirm_delete_all else "Удалить все файлы (" + str(len(self.saved_files)) + ")"
+            header_items.append(ui.spacer(height=6))
+            header_items.append(
+                ui.button(del_label, self.delete_all_records, fill_max_width=True)
+            )
+        if self.files_status_message:
+            header_items.append(ui.spacer(height=6))
+            header_items.append(
+                ui.text(self.files_status_message, "bodySmall", self.files_status_level)
+            )
+        if self.last_deleted:
+            header_items.append(ui.spacer(height=6))
+            header_items.append(
+                ui.button("Вернуть: " + self.last_deleted["file"], self.restore_last_deleted, fill_max_width=True)
+            )
+
+        header_card = ui.card(header_items, padding=12)
+
+        if not self.saved_files:
+            return [
+                header_card,
+                ui.card([
+                    ui.text("Сохранённых файлов нет", "titleMedium"),
+                    ui.spacer(height=4),
+                    ui.text("Плагины, установленные кнопкой «Установить в Dolphy (без файла)», не засоряют этот список.", "bodySmall", "muted")
+                ], padding=14)
+            ]
+
+        cards = [header_card]
+        total = len(self.saved_files)
+        for idx in range(total):
+            rec = self.saved_files[idx]
+            fname = rec["file"]
+            kb = round(rec["size"] / 1024.0, 2)
+            subtitle = rec["location"] + "  •  " + rec["title"] + " v" + rec["version"] + "  •  " + str(kb) + " КБ"
+            path_caption = rec["path"]
+
+            cards.append(
+                ui.card([
+                    ui.text(fname, "titleSmall", "primary"),
+                    ui.text(subtitle, "bodySmall", "muted"),
+                    ui.text(path_caption, "labelSmall", "muted"),
+                    ui.spacer(height=8),
+                    ui.row([
+                        ui.button("Установить", lambda i=idx: self.open_record_by_index(i)),
+                        ui.button("В редактор", lambda i=idx: self.edit_record_by_index(i))
+                    ], spacing=8, fill_max_width=True),
+                    ui.spacer(height=6),
+                    ui.row([
+                        ui.button("Поделиться", lambda i=idx: self.share_record_by_index(i)),
+                        ui.button("Удалить", lambda i=idx: self.delete_record_by_index(i))
+                    ], spacing=8, fill_max_width=True)
+                ], padding=14, index=idx, count=total)
+            )
+        return cards
+
+    def screen_main(self, ui, api, state):
+        files_label = "Файлы (" + str(len(self.saved_files)) + ")"
+        body_children = [
+            ui.tabs(["Сборка", "Импорт", files_label], selected=self.active_tab, on_select=self.on_tab_select),
+            ui.spacer(height=4)
+        ]
+
+        if self.active_tab == 0:
+            body_children.extend(self.build_editor_tab(ui))
+        elif self.active_tab == 1:
+            body_children.extend(self.build_import_tab(ui))
+        else:
+            body_children.extend(self.build_files_tab(ui))
+
+        if not self.code_text.strip():
+            fab_btn = ui.icon_button("content_paste", self.paste_replace)
+        elif self.is_incomplete:
+            fab_btn = ui.icon_button("add_circle", self.paste_append)
+        else:
+            fab_btn = ui.icon_button("rocket_launch", self.install_without_saving)
+
+        return ui.scaffold(
+            title="Plugin Studio",
+            fab=fab_btn,
+            actions=[
+                ui.top_action("content_paste", self.paste_replace),
+                ui.top_action("playlist_add", self.paste_append),
+                ui.top_action("rocket_launch", self.install_without_saving)
+            ],
+            content=ui.lazy_column(body_children, padding=16, spacing=10, fill_max_size=True)
+        )

@@ -1,0 +1,1417 @@
+__id__ = "anti_detect"
+__name__ = "Anti detect"
+__version__ = "1.0.0"
+__author__ = "@pixelfloppa"
+__icon__ = "rounded:visibility_off"
+__description__ = "Профили приватности Android с автопроверкой Root/Shizuku, мега-скрытием, сканером утечек и очисткой журналов сделан на основе плагина от L1tWin"
+__permissions__ = ["bluetooth", "wifi", "root", "shizuku", "files"]
+
+import fcntl
+import json
+import os
+import re
+import threading
+from pathlib import Path
+
+from java import jclass
+
+
+MODES = {
+    "manual": "Без Root и Shizuku",
+    "shizuku": "Shizuku",
+    "root": "Root",
+}
+
+LEVELS = {
+    "basic": ("Базовая", "Bluetooth и NFC"),
+    "medium": ("Средняя", "Bluetooth, NFC и Wi-Fi"),
+    "maximum": (
+        "Максимальная",
+        "Bluetooth, NFC, Wi-Fi, геолокация, фоновое сканирование и мобильный интернет",
+    ),
+    "mega": (
+        "Мега-скрытие",
+        "Выключает всё возможное: радиомодули, режим полёта, микрофон, камеру, UWB, точку доступа и очищает журналы",
+    ),
+    "custom": ("Свой набор", "Ручной выбор пунктов для отключения"),
+}
+
+PROFILE_ITEMS = {
+    "basic": ("bluetooth", "nfc"),
+    "medium": ("bluetooth", "nfc", "wifi"),
+    "maximum": (
+        "bluetooth",
+        "nfc",
+        "wifi",
+        "location",
+        "wifi_scan",
+        "ble_scan",
+        "mobile_data",
+    ),
+    "mega": (
+        "bluetooth",
+        "nfc",
+        "wifi",
+        "location",
+        "wifi_scan",
+        "ble_scan",
+        "wifi_wakeup",
+        "wifi_notify",
+        "mobile_data",
+        "airplane",
+        "mic_privacy",
+        "cam_privacy",
+        "uwb",
+        "hotspot",
+    ),
+}
+
+# (label, icon, stealth_target, settings_actions...)
+# stealth_target = 0 means disable to hide; 1 means enable protection/blocking to hide.
+ITEMS = {
+    "bluetooth": ("Bluetooth", "bluetooth", 0, "BLUETOOTH_SETTINGS"),
+    "nfc": ("NFC", "nfc", 0, "NFC_SETTINGS", "WIRELESS_SETTINGS"),
+    "wifi": ("Wi-Fi", "wifi", 0, "WIFI_SETTINGS"),
+    "location": ("Геолокация", "location_on", 0, "LOCATION_SOURCE_SETTINGS"),
+    "wifi_scan": (
+        "Фоновое сканирование Wi-Fi",
+        "wifi_find",
+        0,
+        "LOCATION_SCANNING_SETTINGS",
+        "LOCATION_SOURCE_SETTINGS",
+    ),
+    "ble_scan": (
+        "Фоновое сканирование Bluetooth",
+        "bluetooth_searching",
+        0,
+        "LOCATION_SCANNING_SETTINGS",
+        "LOCATION_SOURCE_SETTINGS",
+    ),
+    "wifi_wakeup": (
+        "Автовключение Wi-Fi",
+        "wifi_tethering_off",
+        0,
+        "WIFI_IP_SETTINGS",
+        "WIFI_SETTINGS",
+    ),
+    "wifi_notify": (
+        "Поиск открытых Wi-Fi сетей",
+        "wifi_find",
+        0,
+        "WIFI_SETTINGS",
+    ),
+    "mobile_data": (
+        "Мобильный интернет",
+        "signal_cellular_off",
+        0,
+        "DATA_ROAMING_SETTINGS",
+        "WIRELESS_SETTINGS",
+    ),
+    "airplane": (
+        "Режим полёта (рубит связь)",
+        "airplanemode_active",
+        1,
+        "AIRPLANE_MODE_SETTINGS",
+        "WIRELESS_SETTINGS",
+    ),
+    "mic_privacy": (
+        "Блокировка микрофона",
+        "mic_off",
+        1,
+        "PRIVACY_SETTINGS",
+    ),
+    "cam_privacy": (
+        "Блокировка камеры",
+        "videocam_off",
+        1,
+        "PRIVACY_SETTINGS",
+    ),
+    "uwb": (
+        "UWB (сверхширокополосная связь)",
+        "sensors_off",
+        0,
+        "WIRELESS_SETTINGS",
+    ),
+    "hotspot": (
+        "Точка доступа Wi-Fi",
+        "wifi_tethering_off",
+        0,
+        "WIRELESS_SETTINGS",
+    ),
+}
+
+ALL_ITEM_KEYS = (
+    "bluetooth",
+    "nfc",
+    "wifi",
+    "location",
+    "wifi_scan",
+    "ble_scan",
+    "wifi_wakeup",
+    "wifi_notify",
+    "mobile_data",
+    "airplane",
+    "mic_privacy",
+    "cam_privacy",
+    "uwb",
+    "hotspot",
+)
+
+FEATURES = {
+    "bluetooth": "android.hardware.bluetooth",
+    "nfc": "android.hardware.nfc",
+    "wifi": "android.hardware.wifi",
+    "mobile_data": "android.hardware.telephony",
+    "uwb": "android.hardware.uwb",
+}
+
+# Disable background scans, sensors, and secondary radios first;
+# keep Wi-Fi and Airplane Mode at the very end so wireless Shizuku stays alive as long as possible.
+APPLY_ORDER = (
+    "wifi_wakeup",
+    "wifi_notify",
+    "wifi_scan",
+    "ble_scan",
+    "location",
+    "uwb",
+    "mic_privacy",
+    "cam_privacy",
+    "hotspot",
+    "bluetooth",
+    "nfc",
+    "mobile_data",
+    "wifi",
+    "airplane",
+)
+
+SHELL_READ_KEYS = {"mic_privacy", "cam_privacy", "uwb", "hotspot"}
+UNSUPPORTED = "unsupported"
+
+
+class Antidetect(BasePlugin):
+    def on_plugin_load(self):
+        self.context = self.api.getContext()
+        self.sdk = int(jclass("android.os.Build$VERSION").SDK_INT)
+        self.user_id = int(jclass("android.os.Process").myUid()) // 100_000
+        directory = Path(str(self.api.getAndroid().pluginFilesDir().getAbsolutePath()))
+        self.snapshot = directory / "privacy-profile.json"
+        self.lock_path = directory / "privacy-profile.lock"
+        self.stop_requested = threading.Event()
+        self.busy = False
+        self.editing = False
+        self.message = ""
+        self.access_status = {
+            "checked": False,
+            "root": False,
+            "shizuku_avail": False,
+            "shizuku_perm": False,
+        }
+        self.shell_states = {}
+        self.scan_findings = []
+        self.scan_item_keys = []
+        self.scan_summary = ""
+        self.log_report = ""
+
+        self.add_module(
+            title=__name__,
+            description="Профили приватности, сканер утечек и очистка журналов",
+            icon="visibility_off",
+            screen="main",
+            section="PLUGINS",
+        )
+        self._trigger_probe(auto_select=True)
+
+    def on_plugin_unload(self):
+        self.stop_requested.set()
+
+    # -------------------- Access Probing --------------------
+
+    def _trigger_probe(self, auto_select=False):
+        threading.Thread(
+            target=self._probe_worker,
+            args=(auto_select,),
+            daemon=True,
+        ).start()
+
+    def _probe_worker(self, auto_select=False):
+        root_ok = False
+        shizuku_avail = False
+        shizuku_perm = False
+        try:
+            device = self.api.getDevice()
+            try:
+                root_ok = bool(device.rootAvailable())
+            except Exception:
+                root_ok = False
+            try:
+                shizuku_avail = bool(device.shizukuAvailable())
+            except Exception:
+                shizuku_avail = False
+            try:
+                shizuku_perm = bool(device.shizukuHasPermission())
+            except Exception:
+                shizuku_perm = False
+        except Exception:
+            pass
+
+        self.access_status = {
+            "checked": True,
+            "root": root_ok,
+            "shizuku_avail": shizuku_avail,
+            "shizuku_perm": shizuku_perm,
+        }
+
+        if auto_select and not self.get_setting("access_mode_manual", False):
+            best = "root" if root_ok else ("shizuku" if shizuku_perm else "manual")
+            self.set_setting("access_mode", best)
+
+        execute = self._best_executor()
+        if execute and not self.stop_requested.is_set():
+            self._refresh_shell_states(execute)
+
+        if not self.stop_requested.is_set():
+            self.refresh()
+
+    def _best_executor(self):
+        mode = self._mode()
+        if mode == "root" and self.access_status.get("root"):
+            return self.root
+        if mode == "shizuku" and self.access_status.get("shizuku_perm"):
+            return self.shizuku
+        if self.access_status.get("root"):
+            return self.root
+        if self.access_status.get("shizuku_perm"):
+            return self.shizuku
+        return None
+
+    def _exec(self, execute, command):
+        if execute is None:
+            return False, ""
+        try:
+            result = execute(command)
+        except Exception:
+            return False, ""
+        if not isinstance(result, dict):
+            return False, ""
+        code = result.get("code")
+        out = result.get("stdout") or result.get("output") or result.get("out") or ""
+        err = result.get("stderr") or result.get("error") or ""
+        combined = (str(out) + "\n" + str(err)).strip()
+        return code == 0, combined
+
+    # -------------------- Snapshot Storage --------------------
+
+    def _load_snapshot(self):
+        try:
+            with self.snapshot.open(encoding="utf-8") as stream:
+                saved = json.load(stream)
+        except FileNotFoundError:
+            return None
+
+        if not isinstance(saved, dict) or saved.get("level") not in LEVELS:
+            raise ValueError("Invalid saved profile")
+        before = saved.get("before")
+        if not isinstance(before, dict) or not before or type(saved.get("restoring")) is not bool:
+            raise ValueError("Invalid saved state")
+
+        items = saved.get("items")
+        if items is None:
+            # Backward compatibility with v2.0.0 snapshots
+            items = list(PROFILE_ITEMS.get(saved["level"], tuple(before.keys())))
+            saved["items"] = items
+        if not isinstance(items, list) or not all(k in ITEMS for k in items):
+            raise ValueError("Invalid saved items")
+
+        for key, value in before.items():
+            maximum = 3 if key == "location" else 1
+            if key not in ITEMS or type(value) is not int or not 0 <= value <= maximum:
+                raise ValueError("Invalid saved setting")
+
+        saved.setdefault("clear_logs", saved["level"] == "mega")
+        return saved
+
+    def _save_snapshot(self, data):
+        temporary = self.snapshot.with_suffix(".tmp")
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump(data, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(self.snapshot)
+        folder_fd = os.open(self.snapshot.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(folder_fd)
+        finally:
+            os.close(folder_fd)
+
+    # -------------------- Settings & Custom Selection --------------------
+
+    def _mode(self):
+        value = self.get_setting("access_mode", "manual")
+        return value if value in MODES else "manual"
+
+    def _level(self):
+        value = self.get_setting("privacy_level", "basic")
+        return value if value in LEVELS else "basic"
+
+    def _custom_items(self):
+        raw = self.get_setting("custom_items_json", "")
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    valid = [k for k in parsed if k in ITEMS]
+                    if valid:
+                        return tuple(valid)
+            except Exception:
+                pass
+        return PROFILE_ITEMS["maximum"]
+
+    def _set_custom_items(self, keys):
+        ordered = [k for k in ALL_ITEM_KEYS if k in keys]
+        self.set_setting("custom_items_json", json.dumps(ordered))
+
+    def _active_items(self, level=None):
+        lvl = level or self._level()
+        if lvl == "custom":
+            return self._custom_items()
+        return PROFILE_ITEMS.get(lvl, PROFILE_ITEMS["basic"])
+
+    def _clear_logs_enabled(self, level=None):
+        lvl = level or self._level()
+        if lvl == "mega":
+            return bool(self.get_setting("mega_clear_logs", True))
+        if lvl == "custom":
+            return bool(self.get_setting("custom_clear_logs", False))
+        return False
+
+    def _toggle_item(self, key):
+        if self.busy:
+            return
+        current = list(self._active_items())
+        if key in current:
+            if len(current) <= 1:
+                self.toast("Оставьте хотя бы один пункт в профиле.")
+                return
+            current.remove(key)
+        else:
+            current.append(key)
+        self._set_custom_items(current)
+        if self._level() != "custom":
+            self.set_setting("privacy_level", "custom")
+        self.message = ""
+        self.refresh()
+
+    def _toggle_clear_logs(self):
+        if self.busy:
+            return
+        lvl = self._level()
+        if lvl == "mega":
+            self.set_setting("mega_clear_logs", not self._clear_logs_enabled("mega"))
+        else:
+            if lvl != "custom":
+                self._set_custom_items(self._active_items(lvl))
+                self.set_setting("privacy_level", "custom")
+            self.set_setting("custom_clear_logs", not self._clear_logs_enabled("custom"))
+        self.refresh()
+
+    # -------------------- State Reading --------------------
+
+    def _global_switch(self, name, default=0):
+        settings = jclass("android.provider.Settings$Global")
+        value = settings.getString(self.context.getContentResolver(), name)
+        if value is None:
+            return default
+        return {"0": 0, "1": 1}.get(str(value))
+
+    def _has_feature(self, feature):
+        try:
+            return bool(self.context.getPackageManager().hasSystemFeature(feature))
+        except Exception:
+            return True
+
+    def _parse_sensor_privacy(self, output):
+        # Parse dumpsys sensor_privacy for microphone (sensor=1) and camera (sensor=2)
+        results = {}
+        if not output:
+            return results
+        lower = output.lower()
+        # Look for sensor blocks
+        for key, sensor_id, name in (
+            ("mic_privacy", "1", "microphone"),
+            ("cam_privacy", "2", "camera"),
+        ):
+            patterns = [
+                rf"sensor={sensor_id}\b[^}}]*?(?:is_enabled|enabled)=(true|false)",
+                rf"sensor={name}\b[^}}]*?(?:is_enabled|enabled)=(true|false)",
+                rf"sensor={sensor_id}\b[^}}]*?state_type=(\d)",
+            ]
+            found = None
+            for pat in patterns:
+                m = re.search(pat, lower, re.S)
+                if m:
+                    val = m.group(1)
+                    if val in ("true", "1"):
+                        found = 1
+                    elif val in ("false", "2", "0"):
+                        found = 0
+                    break
+            if found is not None:
+                results[key] = found
+            elif "individual_enabled_sensor_toggles=[]" in lower or "toggles=[]" in lower:
+                results[key] = 0
+        return results
+
+    def _refresh_shell_states(self, execute):
+        if execute is None:
+            return
+        updated = dict(self.shell_states)
+
+        if self.sdk >= 31:
+            ok, out = self._exec(execute, "dumpsys sensor_privacy")
+            if ok and out:
+                parsed = self._parse_sensor_privacy(out)
+                updated.update(parsed)
+                # If dumpsys succeeded but toggle wasn't listed, default to 0 (not blocked)
+                updated.setdefault("mic_privacy", 0)
+                updated.setdefault("cam_privacy", 0)
+        else:
+            updated["mic_privacy"] = UNSUPPORTED
+            updated["cam_privacy"] = UNSUPPORTED
+
+        if self._has_feature(FEATURES["uwb"]):
+            ok, out = self._exec(execute, "cmd uwb status")
+            if ok and out:
+                lo = out.lower()
+                if "disabled" in lo or "off" in lo:
+                    updated["uwb"] = 0
+                elif "enabled" in lo or "ready" in lo or "active" in lo:
+                    updated["uwb"] = 1
+        else:
+            updated["uwb"] = UNSUPPORTED
+
+        if self._has_feature(FEATURES["wifi"]):
+            ok, out = self._exec(execute, "cmd wifi status")
+            if ok and out:
+                lo = out.lower()
+                if "softap" in lo:
+                    updated["hotspot"] = 1 if ("softap is enabled" in lo or "softap enabled" in lo) else 0
+                else:
+                    # Fallback check via dumpsys wifi
+                    ok2, out2 = self._exec(execute, "dumpsys wifi | grep -i -E 'SoftApManager|curState=StartedState'")
+                    if ok2:
+                        updated["hotspot"] = 1 if "startedstate" in out2.lower() else 0
+        else:
+            updated["hotspot"] = UNSUPPORTED
+
+        self.shell_states = updated
+
+    def _read(self, key, execute=None):
+        try:
+            feature = FEATURES.get(key)
+            if feature and not self._has_feature(feature):
+                return UNSUPPORTED
+
+            if key == "bluetooth":
+                adapter = self.context.getSystemService("bluetooth").getAdapter()
+                return {10: 0, 12: 1}.get(int(adapter.getState()))
+            if key == "nfc":
+                adapter = jclass("android.nfc.NfcAdapter").getDefaultAdapter(self.context)
+                if adapter is None:
+                    return UNSUPPORTED
+                return int(bool(adapter.isEnabled()))
+            if key == "wifi":
+                manager = self.context.getSystemService("wifi")
+                return {1: 0, 3: 1}.get(int(manager.getWifiState()))
+            if key == "location":
+                if self.sdk >= 28:
+                    manager = self.context.getSystemService("location")
+                    return int(bool(manager.isLocationEnabled()))
+                secure = jclass("android.provider.Settings$Secure")
+                value = int(secure.getInt(self.context.getContentResolver(), "location_mode", -1))
+                return value if value in (0, 1, 2, 3) else None
+            if key == "wifi_scan":
+                if not self._has_feature(FEATURES["wifi"]):
+                    return UNSUPPORTED
+                if self.sdk >= 31:
+                    return int(bool(self.context.getSystemService("wifi").isScanAlwaysAvailable()))
+                return self._global_switch("wifi_scan_always_enabled")
+            if key == "ble_scan":
+                if not self._has_feature(FEATURES["bluetooth"]):
+                    return UNSUPPORTED
+                return self._global_switch("ble_scan_always_enabled")
+            if key == "wifi_wakeup":
+                if not self._has_feature(FEATURES["wifi"]):
+                    return UNSUPPORTED
+                return self._global_switch("wifi_wakeup_enabled")
+            if key == "wifi_notify":
+                if not self._has_feature(FEATURES["wifi"]):
+                    return UNSUPPORTED
+                return self._global_switch("wifi_networks_available_notification_on")
+            if key == "mobile_data":
+                return self._global_switch("mobile_data", default=None)
+            if key == "airplane":
+                return self._global_switch("airplane_mode_on")
+            if key in ("mic_privacy", "cam_privacy"):
+                if self.sdk < 31:
+                    return UNSUPPORTED
+                if execute is not None:
+                    self._refresh_shell_states(execute)
+                return self.shell_states.get(key)
+            if key == "uwb":
+                val = self._global_switch("uwb_enabled", default=None)
+                if val is not None:
+                    return val
+                if execute is not None:
+                    self._refresh_shell_states(execute)
+                return self.shell_states.get("uwb")
+            if key == "hotspot":
+                if not self._has_feature(FEATURES["wifi"]):
+                    return UNSUPPORTED
+                try:
+                    manager = self.context.getSystemService("wifi")
+                    return int(bool(manager.isWifiApEnabled()))
+                except Exception:
+                    pass
+                if execute is not None:
+                    self._refresh_shell_states(execute)
+                return self.shell_states.get("hotspot")
+        except Exception:
+            return None
+        return None
+
+    # -------------------- Commands --------------------
+
+    def _commands(self, key, value):
+        action = "enable" if value else "disable"
+        adjective = "enabled" if value else "disabled"
+        if key == "bluetooth":
+            return (f"cmd bluetooth_manager {action}", f"svc bluetooth {action}")
+        if key == "nfc":
+            alternate = "cmd nfc enable-nfc" if value else "cmd nfc disable-nfc '[persist]'"
+            return (f"svc nfc {action}", alternate)
+        if key == "wifi":
+            return (f"svc wifi {action}", f"cmd wifi set-wifi-enabled {adjective}")
+        if key == "location":
+            user = f"--user {self.user_id}"
+            flag = "true" if value else "false"
+            legacy_value = 3 if self.sdk >= 28 and value else value
+            legacy = f"settings {user} put secure location_mode {legacy_value}"
+            if self.sdk < 30:
+                return (legacy,)
+            arguments = f"{user} {flag}" if self.sdk == 30 else f"{flag} {user}"
+            return (f"cmd location set-location-enabled {arguments}", legacy)
+        if key == "wifi_scan":
+            if self.sdk >= 31:
+                return (
+                    f"cmd wifi set-scan-always-available {adjective}",
+                    f"settings put global wifi_scan_always_enabled {value}",
+                )
+            return (f"settings put global wifi_scan_always_enabled {value}",)
+        if key == "ble_scan":
+            return (f"settings put global ble_scan_always_enabled {value}",)
+        if key == "wifi_wakeup":
+            return (
+                f"cmd wifi set-wifi-wakeup-enabled {adjective}",
+                f"settings put global wifi_wakeup_enabled {value}",
+            )
+        if key == "wifi_notify":
+            return (f"settings put global wifi_networks_available_notification_on {value}",)
+        if key == "mobile_data":
+            return (f"svc data {action}", f"cmd phone data {action}")
+        if key == "airplane":
+            state_bool = "true" if value else "false"
+            return (
+                f"cmd connectivity airplane-mode {action}",
+                f"settings put global airplane_mode_on {value} && am broadcast -a android.intent.action.AIRPLANE_MODE --ez state {state_bool}",
+            )
+        if key == "mic_privacy":
+            return (f"cmd sensor_privacy {action} {self.user_id} microphone",)
+        if key == "cam_privacy":
+            return (f"cmd sensor_privacy {action} {self.user_id} camera",)
+        if key == "uwb":
+            uwb_cmd = "cmd uwb enable-uwb" if value else "cmd uwb disable-uwb"
+            return (uwb_cmd, f"settings put global uwb_enabled {value}")
+        if key == "hotspot":
+            if value == 0:
+                return ("cmd wifi stop-softap",)
+            return ()
+        return ()
+
+    def _set_switch(self, execute, key, target):
+        commands = self._commands(key, target) if execute else ()
+        for command in commands:
+            if self.stop_requested.is_set():
+                return
+            accepted, _ = self._exec(execute, command)
+            if self._wait_for_switch(key, target, accepted, execute):
+                return
+
+        if not self.stop_requested.is_set() and self._set_with_android_api(key, target):
+            self._wait_for_switch(key, target, True, execute)
+
+    def _wait_for_switch(self, key, target, accepted, execute=None):
+        checks = 12 if accepted else 2
+        if key in SHELL_READ_KEYS:
+            checks = 4 if accepted else 1
+        for _ in range(checks):
+            if self.stop_requested.wait(0.25):
+                return True
+            if self._read(key, execute=execute if key in SHELL_READ_KEYS else None) == target:
+                return True
+        return False
+
+    def _set_with_android_api(self, key, target):
+        try:
+            if key == "bluetooth" and self.sdk < 33:
+                android = self.api.getAndroid()
+                return android.btEnable() if target else android.btDisable()
+            if key == "wifi" and self.sdk < 29:
+                return self.context.getSystemService("wifi").setWifiEnabled(bool(target))
+        except Exception:
+            pass
+        return False
+
+    # -------------------- Log & Journal Cleanup --------------------
+
+    def _clear_logs(self, execute, mode):
+        if execute is None:
+            return "Для очистки логов нужен Shizuku или Root."
+
+        cleaned = []
+        skipped_root = []
+
+        # 1. Logcat ring buffers (main, system, radio, events, crash)
+        ok, _ = self._exec(execute, "logcat -b all -c")
+        if not ok:
+            ok, _ = self._exec(execute, "logcat -c")
+        if ok:
+            cleaned.append("logcat")
+
+        # 2. Battery stats history
+        ok, _ = self._exec(execute, "dumpsys batterystats --reset")
+        if ok:
+            cleaned.append("batterystats")
+
+        # 3. Process stats journal
+        ok, _ = self._exec(execute, "dumpsys procstats --clear")
+        if ok:
+            cleaned.append("procstats")
+
+        # 4. Root-only system journals & kernel buffers
+        root_tasks = (
+            ("dmesg", "dmesg -c >/dev/null 2>&1"),
+            ("dropbox", "rm -rf /data/system/dropbox/*"),
+            ("anr", "rm -rf /data/anr/*"),
+            ("tombstones", "rm -rf /data/tombstones/*"),
+        )
+        if mode == "root":
+            for label, cmd in root_tasks:
+                ok, _ = self._exec(execute, cmd)
+                if ok:
+                    cleaned.append(label)
+        else:
+            skipped_root = [label for label, _ in root_tasks]
+
+        parts = []
+        if cleaned:
+            parts.append("Очищено: " + ", ".join(cleaned))
+        else:
+            parts.append("Не удалось очистить журналы")
+        if skipped_root:
+            parts.append("только с Root: " + ", ".join(skipped_root))
+        return " · ".join(parts)
+
+    def _start_clear_logs(self):
+        if self.busy:
+            return
+        self.busy = True
+        self.message = ""
+        threading.Thread(target=self._clear_logs_worker, daemon=True).start()
+        self.refresh()
+
+    def _clear_logs_worker(self):
+        try:
+            mode = self._mode()
+            device = self.api.getDevice()
+            if mode == "root" and device.rootAvailable():
+                execute = self.root
+            elif mode == "shizuku" and device.shizukuHasPermission():
+                execute = self.shizuku
+            elif device.rootAvailable():
+                mode, execute = "root", self.root
+            elif device.shizukuHasPermission():
+                mode, execute = "shizuku", self.shizuku
+            else:
+                self.log_report = "Нужен активный Shizuku или Root для очистки журналов."
+                return
+            self.log_report = self._clear_logs(execute, mode)
+        except Exception:
+            self.log_report = "Ошибка при очистке журналов."
+        finally:
+            self.busy = False
+            if not self.stop_requested.is_set():
+                self.refresh()
+
+    # -------------------- Leak Scanner (Shizuku / Root) --------------------
+
+    def _start_scan(self):
+        if self.busy:
+            return
+        self.busy = True
+        self.message = ""
+        threading.Thread(target=self._scan_worker, daemon=True).start()
+        self.refresh()
+
+    def _scan_worker(self):
+        try:
+            device = self.api.getDevice()
+            mode = self._mode()
+            execute = None
+            if mode == "root" and device.rootAvailable():
+                execute = self.root
+            elif mode == "shizuku" and device.shizukuHasPermission():
+                execute = self.shizuku
+            elif device.rootAvailable():
+                execute = self.root
+            elif device.shizukuHasPermission():
+                execute = self.shizuku
+
+            if execute is None:
+                self.scan_summary = "Для глубокого сканирования запустите Shizuku или Root."
+                self.scan_findings = []
+                self.scan_item_keys = []
+                return
+
+            self._refresh_shell_states(execute)
+            findings = []
+            recommended = []
+
+            # Check every controllable privacy switch
+            for key in ALL_ITEM_KEYS:
+                val = self._read(key)
+                target = ITEMS[key][2]
+                if val in (0, 1, 2, 3) and val != target:
+                    label = ITEMS[key][0]
+                    if key == "airplane":
+                        findings.append(("Сотовая связь активна", "Режим полёта выключен — телефон регистрируется на вышках"))
+                    elif key in ("mic_privacy", "cam_privacy"):
+                        findings.append((f"{label}: не включена", "Приложения могут запрашивать доступ к датчику"))
+                    else:
+                        findings.append((f"{label}: включено", "Светит в эфир или передаёт данные"))
+                    recommended.append(key)
+
+            # Extra OSINT / stealth checks via Android & shell
+            try:
+                sync_on = bool(jclass("android.content.ContentResolver").getMasterSyncAutomatically())
+                if sync_on:
+                    findings.append(("Автосинхронизация аккаунтов", "Фоном шлёт запросы в сеть (отключается в Аккаунтах)"))
+            except Exception:
+                pass
+
+            # Private DNS check
+            try:
+                dns_mode = jclass("android.provider.Settings$Global").getString(
+                    self.context.getContentResolver(), "private_dns_mode"
+                )
+                if not dns_mode or str(dns_mode) == "off":
+                    findings.append(("Частный DNS выключен", "DNS-запросы видны оператору и Wi-Fi роутеру"))
+            except Exception:
+                pass
+
+            # Active location listeners via dumpsys location
+            ok, out = self._exec(execute, "dumpsys location")
+            if ok and out:
+                listeners = len(re.findall(r"Request\[", out))
+                if listeners > 0:
+                    findings.append((
+                        f"Активные слушатели GPS ({listeners})",
+                        "Процессы прямо сейчас подписаны на обновления локации",
+                    ))
+
+            # Logcat buffer presence check
+            ok, out = self._exec(execute, "logcat -d -t 3")
+            if ok and out.strip():
+                findings.append((
+                    "Буфер logcat не пуст",
+                    "Содержит последние системные события и сетевые логи",
+                ))
+
+            self.scan_findings = findings
+            self.scan_item_keys = recommended
+            if findings:
+                self.scan_summary = f"Найдено каналов утечки: {len(findings)}"
+            else:
+                self.scan_summary = "Активных утечек не обнаружено — устройство максимально скрыто."
+        except Exception:
+            self.scan_summary = "Не удалось завершить сканирование утечек."
+        finally:
+            self.busy = False
+            if not self.stop_requested.is_set():
+                self.refresh()
+
+    def _apply_scan_to_profile(self):
+        if self.busy or not self.scan_item_keys:
+            return
+        merged = list(self._active_items())
+        for key in self.scan_item_keys:
+            if key not in merged:
+                merged.append(key)
+        self._set_custom_items(merged)
+        self.set_setting("privacy_level", "custom")
+        self.set_setting("custom_clear_logs", True)
+        self.toast("Найденные пункты добавлены в «Свой набор».")
+        self.refresh()
+
+    # -------------------- Profile Execution --------------------
+
+    def _targets(self, saved):
+        if not saved["restoring"]:
+            return {key: ITEMS[key][2] for key in saved["before"]}
+        targets = dict(saved["before"])
+        if self.sdk >= 28 and "location" in targets:
+            targets["location"] = int(bool(targets["location"]))
+        return targets
+
+    def _order(self, saved):
+        # On restore: turn off airplane mode and turn Wi-Fi back on FIRST so Shizuku can reconnect.
+        if saved["restoring"]:
+            return tuple(reversed(APPLY_ORDER))
+        return APPLY_ORDER
+
+    def _run(self, restore, mode, level, selected_items, clear_logs):
+        saved = self._load_snapshot()
+        execute = None
+        if mode != "manual" and not self.stop_requested.is_set():
+            device = self.api.getDevice()
+            if mode == "root" and device.rootAvailable():
+                execute = self.root
+            elif mode == "shizuku" and device.shizukuHasPermission():
+                execute = self.shizuku
+
+        if saved is None:
+            if restore:
+                return "Исходные значения уже восстановлены."
+
+            if execute is not None:
+                self._refresh_shell_states(execute)
+
+            before = {}
+            for key in selected_items:
+                value = self._read(key)
+                if type(value) is int:
+                    before[key] = value
+            if not before:
+                return "Не удалось прочитать исходные значения. Проверьте доступ и повторите."
+            saved = {
+                "level": level,
+                "items": list(selected_items),
+                "before": before,
+                "restoring": False,
+                "clear_logs": bool(clear_logs),
+            }
+            self._save_snapshot(saved)
+
+        if restore and not saved["restoring"]:
+            saved["restoring"] = True
+            self._save_snapshot(saved)
+
+        if execute is not None:
+            self._refresh_shell_states(execute)
+
+        targets = self._targets(saved)
+        pending = [
+            key
+            for key in self._order(saved)
+            if key in targets and self._read(key) != targets[key]
+        ]
+
+        if (pending or (not saved["restoring"] and saved.get("clear_logs"))) and mode != "manual":
+            if execute is None:
+                if mode == "root":
+                    return "Root недоступен. Проверьте разрешение для Dolphy или откройте настройки вручную."
+                return "Запустите Shizuku и разрешите доступ для Dolphy или откройте настройки вручную."
+
+        logs_cleared_pre = False
+        for key in pending:
+            if self.stop_requested.is_set():
+                return ""
+            # Clear logs right BEFORE cutting Wi-Fi or Airplane Mode so wireless Shizuku stays alive for cleanup!
+            if (
+                not saved["restoring"]
+                and saved.get("clear_logs")
+                and not logs_cleared_pre
+                and key in ("wifi", "airplane")
+                and execute is not None
+            ):
+                self.log_report = self._clear_logs(execute, mode)
+                logs_cleared_pre = True
+
+            if self._read(key) != targets[key]:
+                self._set_switch(execute, key, targets[key])
+
+        # Clear logs at the end (either if Wi-Fi/Airplane wasn't toggled, or second pass if USB/Root survived)
+        if not saved["restoring"] and saved.get("clear_logs") and execute is not None:
+            if not logs_cleared_pre:
+                self.log_report = self._clear_logs(execute, mode)
+            else:
+                # Best-effort second wipe of logcat in case USB Shizuku / Root is still alive
+                self._exec(execute, "logcat -b all -c")
+
+        if self.stop_requested.is_set():
+            return ""
+
+        if execute is not None:
+            self._refresh_shell_states(execute)
+
+        remaining = [key for key, target in targets.items() if self._read(key) != target]
+        if saved["restoring"] and not remaining:
+            self.snapshot.unlink()
+            return "Исходные настройки восстановлены."
+        if remaining:
+            if mode == "manual":
+                return "Откройте отмеченные настройки и выставьте указанные значения. Затем нажмите «Проверить»."
+            if mode == "shizuku" and any(k in targets for k in ("wifi", "airplane")):
+                return "Часть изменений не подтверждена (беспроводной Shizuku мог отключиться после выключения Wi-Fi/связи)."
+            return "Android не подтвердил часть изменений. Повторите попытку или откройте отмеченные настройки."
+
+        unread = [
+            key
+            for key in saved["items"]
+            if key not in targets and self._read(key) != UNSUPPORTED
+        ]
+        if unread:
+            return "Часть настроек пропущена — их исходное состояние не удалось прочитать."
+        return ""
+
+    def _worker(self, restore, mode, level, selected_items, clear_logs):
+        try:
+            with self.lock_path.open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if not self.stop_requested.is_set():
+                    self.message = self._run(restore, mode, level, selected_items, clear_logs)
+        except BlockingIOError:
+            self.message = "Предыдущая операция ещё выполняется. Повторите через несколько секунд."
+        except (OSError, ValueError, TypeError):
+            self.message = "Не удалось прочитать или сохранить исходные настройки. Операция остановлена."
+        except Exception:
+            self.message = "Dolphy не смог завершить операцию. Проверьте доступ и повторите."
+        finally:
+            self.busy = False
+            if not self.stop_requested.is_set():
+                self.refresh()
+
+    def _select_mode(self, value):
+        if not self.busy and value in MODES:
+            self.message = ""
+            self.set_setting("access_mode", value)
+            self.set_setting("access_mode_manual", True)
+            self._trigger_probe(auto_select=False)
+
+    def _select_level(self, value):
+        if not self.busy and value in LEVELS:
+            self.message = ""
+            self.set_setting("privacy_level", value)
+            self.refresh()
+
+    def _start(self, restore=False, force_level=None):
+        if self.busy:
+            return
+        mode = self._mode()
+        level = force_level or self._level()
+        if force_level:
+            self.set_setting("privacy_level", force_level)
+        selected_items = self._active_items(level)
+        clear_logs = self._clear_logs_enabled(level)
+        self.busy = True
+        self.message = ""
+        self.editing = False
+        threading.Thread(
+            target=self._worker,
+            args=(restore, mode, level, selected_items, clear_logs),
+            daemon=True,
+        ).start()
+        self.refresh()
+
+    def _panic(self):
+        if self.busy:
+            return
+        try:
+            saved = self._load_snapshot()
+        except Exception:
+            saved = None
+        if saved is not None:
+            self.toast("Сначала восстановите текущий профиль.")
+            return
+        self._start(restore=False, force_level="mega")
+
+    def _refresh_all(self):
+        self._trigger_probe(auto_select=False)
+        self.refresh()
+
+    def _request_shizuku(self):
+        try:
+            self.api.getDevice().shizukuRequestPermission()
+        except Exception:
+            self.toast("Откройте Shizuku и разрешите доступ для Dolphy.")
+
+    def _open_settings(self, key=None):
+        if self.busy:
+            return
+        activity = self.api.getActivity()
+        actions = ITEMS[key][3:] if key else ()
+        for action in (*actions, "SETTINGS"):
+            try:
+                intent = jclass("android.content.Intent")("android.settings." + action)
+                if activity is None:
+                    intent.addFlags(0x10000000)
+                    self.context.startActivity(intent)
+                else:
+                    activity.startActivity(intent)
+                return
+            except Exception:
+                continue
+        self.toast("Не удалось открыть настройки Android.")
+
+    # -------------------- UI Helpers --------------------
+
+    def _state_label(self, key, value):
+        if value == UNSUPPORTED:
+            return "Нет на устройстве"
+        if value is None:
+            return "Не определено"
+        if key == "location" and self.sdk < 28 and value:
+            return {1: "Только GPS", 2: "По сетям", 3: "GPS и сети"}[value]
+        if key in ("mic_privacy", "cam_privacy"):
+            return "Заблокировано" if value else "Доступ открыт"
+        return "Включено" if value else "Выключено"
+
+    def _access_summary_widgets(self, ui, mode):
+        st = self.access_status
+        if not st["checked"]:
+            status_line = "Проверка Root и Shizuku…"
+        else:
+            root_txt = "есть" if st["root"] else "нет"
+            if st["shizuku_perm"]:
+                shiz_txt = "подключён"
+            elif st["shizuku_avail"]:
+                shiz_txt = "ждёт разрешения"
+            else:
+                shiz_txt = "не запущен"
+            status_line = f"Root: {root_txt} · Shizuku: {shiz_txt}"
+
+        widgets = [
+            ui.text(
+                status_line,
+                "bodySmall",
+                color="success" if (st["root"] or st["shizuku_perm"]) else "muted",
+            )
+        ]
+        if st["shizuku_avail"] and not st["shizuku_perm"]:
+            widgets.append(
+                ui.button(
+                    "Разрешить доступ Shizuku",
+                    self._request_shizuku,
+                    style="tonal",
+                    enabled=not self.busy,
+                )
+            )
+        if mode == "manual":
+            widgets.append(
+                ui.text(
+                    "Для защищённых переключателей плагин откроет нужные разделы Android.",
+                    "bodySmall",
+                    color="muted",
+                )
+            )
+        return widgets
+
+    def _stealth_meter_text(self, states):
+        exposed = 0
+        total = 0
+        for key, val in states.items():
+            if val in (0, 1, 2, 3):
+                total += 1
+                if val != ITEMS[key][2]:
+                    exposed += 1
+        if total == 0:
+            return "Заметность: не определена"
+        if exposed == 0:
+            return f"Заметность: минимальная (скрыто {total}/{total})"
+        ratio = exposed / total
+        level_txt = "высокая" if ratio >= 0.6 else "средняя"
+        return f"Заметность: {level_txt} (открыто каналов: {exposed} из {total})"
+
+    def _status_title(self, saved, states, targets):
+        if self.busy:
+            return "Выполнение операции…"
+        if saved is None:
+            return "Профиль выключен"
+        if saved["restoring"]:
+            return "Восстановление исходных настроек"
+        confirmed = all(states.get(key) == targets[key] for key in targets)
+        skipped = any(key not in targets and value != UNSUPPORTED for key, value in states.items())
+        if confirmed and not skipped:
+            return "Профиль применён"
+        if any(states.get(key) == targets[key] for key in targets):
+            return "Профиль применён частично"
+        return "Профиль подготовлен"
+
+    def _setting_row(self, ui, key, value, targets, saved):
+        label, icon, *_ = ITEMS[key]
+        target = targets.get(key)
+        subtitle = self._state_label(key, value)
+        needs_change = target is not None and value != target and value != UNSUPPORTED
+        if needs_change:
+            subtitle += " · Нужно: «" + self._state_label(key, target).lower() + "»"
+        elif target is None and saved and not saved["restoring"] and value != UNSUPPORTED:
+            subtitle += " · Исходное значение не сохранено"
+
+        def open_item():
+            self._open_settings(key)
+
+        link = open_item if (needs_change and not self.busy) else None
+        return ui.settings_row(
+            label,
+            subtitle,
+            icon=icon,
+            on_click=link,
+            trailing=ui.icon("chevron_right") if link else None,
+        )
+
+    def _editor_row(self, ui, key, selected_set):
+        label, icon, stealth_target, *_ = ITEMS[key]
+        checked = key in selected_set
+        action_hint = "Будет включено" if stealth_target == 1 else "Будет выключено"
+        subtitle = action_hint if checked else "Пропущено"
+
+        def toggle():
+            self._toggle_item(key)
+
+        return ui.settings_row(
+            label,
+            subtitle,
+            icon=icon,
+            on_click=None if self.busy else toggle,
+            trailing=ui.icon("check_box" if checked else "check_box_outline_blank"),
+        )
+
+    def _buttons(self, ui, saved, mode, states, targets):
+        if saved is None:
+            label = "Начать настройку" if mode == "manual" else "Применить профиль"
+            return [ui.button(label, lambda: self._start(False), enabled=not self.busy, fill_max_width=True)]
+
+        if saved["restoring"]:
+            label = "Проверить" if mode == "manual" else "Повторить восстановление"
+            return [ui.button(label, lambda: self._start(True), enabled=not self.busy, fill_max_width=True)]
+
+        buttons = []
+        if mode == "manual" or any(states.get(key) != target for key, target in targets.items()):
+            label = "Проверить" if mode == "manual" else "Повторить применение"
+            buttons.append(ui.button(label, lambda: self._start(False), enabled=not self.busy, fill_max_width=True))
+        buttons.append(
+            ui.button(
+                "Восстановить исходное",
+                lambda: self._start(True),
+                style="tonal",
+                enabled=not self.busy,
+                fill_max_width=True,
+            )
+        )
+        return buttons
+
+    # -------------------- Main Screen --------------------
+
+    def screen_main(self, ui, api, state):
+        try:
+            saved = self._load_snapshot()
+        except (OSError, ValueError, TypeError):
+            return ui.scaffold(
+                title=__name__,
+                content=ui.column(
+                    [
+                        ui.text("Не удалось прочитать сохранённый профиль. Проверьте состояние переключателей в настройках Android."),
+                        ui.button("Открыть настройки Android", self._open_settings),
+                    ],
+                    padding=16,
+                ),
+            )
+
+        mode = self._mode()
+        level = saved["level"] if saved else self._level()
+        keys = tuple(saved["items"]) if saved else self._active_items(level)
+        if saved and saved["restoring"]:
+            keys = tuple(key for key in self._order(saved) if key in saved["before"])
+
+        states = {key: self._read(key) for key in keys}
+        targets = self._targets(saved) if saved else {}
+        clear_logs_on = saved.get("clear_logs", False) if saved else self._clear_logs_enabled(level)
+
+        level_options = [(label, value) for value, (label, _) in LEVELS.items()]
+        shizuku_disconnect_warn = (
+            mode == "shizuku"
+            and any(k in keys for k in ("wifi", "airplane"))
+        )
+
+        # Card 1: Access & Profile Selection
+        profile_card_items = [
+            ui.dropdown(
+                [(label, value) for value, label in MODES.items()],
+                mode,
+                self._select_mode,
+                label="Режим доступа",
+                enabled=not self.busy,
+            ),
+            *self._access_summary_widgets(ui, mode),
+            ui.dropdown(
+                level_options,
+                level,
+                self._select_level,
+                label="Сила скрытия",
+                enabled=not self.busy and saved is None,
+            ),
+            ui.text(LEVELS[level][1], "bodySmall", color="muted"),
+        ]
+        if shizuku_disconnect_warn:
+            profile_card_items.append(
+                ui.text(
+                    "Внимание: при выключении Wi-Fi или включении режима полёта беспроводной Shizuku отключится. Перед восстановлением включите Wi-Fi и переподключите Shizuku.",
+                    "bodySmall",
+                    color="muted",
+                )
+            )
+        if saved is None:
+            profile_card_items.append(
+                ui.button(
+                    "Скрыть редактор пунктов" if self.editing else "Редактировать список пунктов",
+                    self._toggle_editor,
+                    style="text",
+                    enabled=not self.busy,
+                )
+            )
+
+        # Optional Card: Custom Item Editor
+        editor_card = None
+        if self.editing and saved is None:
+            selected_set = set(keys)
+            editor_rows = [self._editor_row(ui, key, selected_set) for key in ALL_ITEM_KEYS]
+            editor_rows.append(
+                ui.settings_row(
+                    "Очищать логи и журналы при запуске",
+                    "logcat, batterystats, procstats (+ dmesg/dropbox с Root)" if clear_logs_on else "Отключено",
+                    icon="delete_sweep",
+                    on_click=None if self.busy else self._toggle_clear_logs,
+                    trailing=ui.icon("check_box" if clear_logs_on else "check_box_outline_blank"),
+                )
+            )
+            editor_card = ui.card(
+                [
+                    ui.column(
+                        [
+                            ui.text("Что отключать в профиле", "titleMedium"),
+                            ui.text("Любое изменение сохранится в «Свой набор».", "bodySmall", color="muted"),
+                            *editor_rows,
+                        ]
+                    )
+                ]
+            )
+
+        # Card 2: Current Status & Switches
+        status_items = [
+            ui.text(self._status_title(saved, states, targets), "titleMedium"),
+            ui.text(self._stealth_meter_text(states), "bodySmall", color="muted"),
+            ui.linear_progress() if self.busy else None,
+            ui.text(self.message, "bodySmall") if self.message else None,
+            ui.text(
+                "Исходные значения сохраняются перед изменениями.",
+                "bodySmall",
+                color="muted",
+            )
+            if saved is None and not self.busy
+            else None,
+            *[self._setting_row(ui, key, value, targets, saved) for key, value in states.items()],
+            ui.settings_row(
+                "Очистка логов и журналов",
+                "Выполнится автоматически при активации" if clear_logs_on else "Не выбрана",
+                icon="delete_sweep",
+            )
+            if clear_logs_on
+            else None,
+            *self._buttons(ui, saved, mode, states, targets),
+        ]
+
+        # Card 3: Shizuku/Root Leak Scanner & Log Cleaner
+        tools_items = [
+            ui.text("Сканер утечек и очистка журналов", "titleMedium"),
+            ui.text(
+                "Shizuku/Root найдёт активные каналы обнаружения и очистит системные буферы.",
+                "bodySmall",
+                color="muted",
+            ),
+            ui.button(
+                "Найти, что ещё выключить",
+                self._start_scan,
+                style="tonal",
+                enabled=not self.busy,
+                fill_max_width=True,
+            ),
+            ui.text(self.scan_summary, "bodySmall") if self.scan_summary else None,
+            *[
+                ui.settings_row(title, desc, icon="warning")
+                for title, desc in self.scan_findings
+            ],
+            ui.button(
+                "Добавить найденное в профиль",
+                self._apply_scan_to_profile,
+                style="tonal",
+                enabled=not self.busy and saved is None,
+                fill_max_width=True,
+            )
+            if self.scan_item_keys and saved is None
+            else None,
+            ui.button(
+                "Очистить логи и журналы сейчас",
+                self._start_clear_logs,
+                style="text",
+                enabled=not self.busy,
+                fill_max_width=True,
+            ),
+            ui.text(self.log_report, "bodySmall", color="muted") if self.log_report else None,
+        ]
+
+        cards = [
+            ui.card([ui.column(profile_card_items)]),
+            editor_card,
+            ui.card([ui.column(status_items)]),
+            ui.card([ui.column(tools_items)]),
+        ]
+
+        if saved is None and self.get_setting("active", False):
+            cards.append(
+                ui.card(
+                    [
+                        ui.text(
+                            "Версия 1.0.0 не сохраняла исходные значения. Проверьте настройки Android перед запуском нового профиля.",
+                            "bodySmall",
+                        ),
+                        ui.button(
+                            "Понятно",
+                            lambda: self.set_setting("active", False),
+                            style="text",
+                        ),
+                    ]
+                )
+            )
+
+        return ui.scaffold(
+            title=__name__,
+            content=ui.column([c for c in cards if c is not None], padding=16, spacing=12),
+            actions=[
+                ui.top_action("visibility_off", self._panic),
+                ui.top_action("refresh", self._refresh_all),
+            ],
+        )
+
+    def _toggle_editor(self):
+        if not self.busy:
+            self.editing = not self.editing
+            self.refresh()

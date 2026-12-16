@@ -1,0 +1,553 @@
+__id__ = "dolphy_ai_assistant"
+__name__ = "Dolphy AI Assistant"
+__version__ = "1.3.0"
+__author__ = "wajahat Rocky"
+__icon__ = "rounded:smart_toy"
+__description__ = "AI assistant, online ChatGPT, file picker, plugin builder and IR remote"
+__permissions__ = ["files"]
+
+import ast
+import datetime
+import html
+import json
+import operator
+import os
+import random
+import re
+
+JOKES = [
+    "Why do programmers dislike nature? It has too many bugs.",
+    "How many programmers does it take to change a light bulb? None — that is a hardware problem.",
+    "Why is Python so calm? It never argues about tabs and spaces.",
+    "What did one byte say to the other? Do not worry, you are looking good.",
+]
+
+TIPS = [
+    "Write small functions: they are easier to test and reuse.",
+    "Save preferences with set_setting so they persist after a restart.",
+    "Review a plugin’s code before installing it: plugins do not run in a sandbox.",
+    "Use a plugin ID such as my_tool, without spaces or uppercase letters.",
+]
+
+FACTS = [
+    "Most IR remotes use a carrier frequency of about 38 kHz.",
+    "The NEC protocol sends an address and command, followed by their inverses for validation.",
+    "Bluetooth Low Energy broadcasts advertising packets on three channels.",
+]
+
+KINDS = ["Screen", "Settings", "IR remote"]
+
+REFUSAL = "I can’t help guess passwords, break into other people’s networks or websites, or scan servers without permission. I can help secure your own accounts and servers or test a service you are authorized to assess."
+
+FALLBACK = [
+    "I’m not sure I understood. Ask about plugins, files, IR remotes, or the time, or calculate something like 12*7+3.",
+    "I don’t know that yet. Type “help” to see what I can do.",
+]
+
+REPLIES = {
+    "thanks": "You’re welcome! Feel free to ask anytime.",
+    "bye": "Goodbye! Have a great day.",
+    "mood": "I’m doing great, thanks for asking. What shall we work on?",
+    "name": "I’m Dolphy AI, the assistant built into this plugin.",
+    "help": "I can chat, calculate (for example, 12*7+3), tell the time and date, explain plugins, IR remotes and files, share jokes and facts, save the chat to a file, open ChatGPT online, and select a file from your device. Use Plugin Builder to create a starter plugin.",
+    "plugin": "A plugin is a single .dolphyplugin file with metadata at the top and a class derived from BasePlugin. Open Plugin Builder, choose a name and type, and I’ll create a starter file. Then open it in Files and tap Install.",
+    "ir": "IR signals are sent through Android irTransmit. The IR Remote tab includes a test pulse, and .ir files can be imported as remotes from Files. Use this only with devices you own or are authorized to control.",
+    "files": "Plugin files are stored in its private folder. In Files, you can preview them, import an .ir file as a remote, or save the current chat as chat.txt.",
+    "dolphy": "Dolphy is an Android app with Bluetooth, Wi-Fi, NFC, USB and IR tools. Plugins extend it with screens and hooks.",
+    "weather": "I can’t provide a live weather forecast while offline. Check a weather app for current conditions.",
+    "python": "Plugins are written in Python. Share a code snippet and describe the problem, and I’ll help you work through it.",
+    "android": "Dolphy runs on Android. Python plugins can call Java classes and load DEX libraries through the API.",
+    "bluetooth": "A plugin can replace Bluetooth screens, add a BLE mode, and modify advertising packets through hooks. I can explain these approaches.",
+}
+
+INTENTS = [
+    ("greet", ["hello", "hi", "hey", "good morning", "good evening", "привет", "здравств", "хай"]),
+    ("thanks", ["thanks", "thank you", "спасибо", "благодар"]),
+    ("bye", ["bye", "goodbye", "see you", "пока", "до свидания", "бай"]),
+    ("mood", ["how are you", "how is it going", "как дела", "как ты", "как жизнь"]),
+    ("name", ["what is your name", "who are you", "как тебя зовут", "ты кто", "кто ты", "твое имя", "твоё имя"]),
+    ("help", ["help", "what can you do", "commands", "помощь", "что умеешь", "команды", "возможности"]),
+    ("time", ["what time", "current time", "который час", "сколько времени", "время"]),
+    ("date", ["what date", "today’s date", "today date", "какое число", "какой день", "дата", "какое сегодня"]),
+    ("joke", ["joke", "funny", "шутк", "анекдот", "смешн", "рассмеш"]),
+    ("tip", ["tip", "advice", "совет", "подскажи"]),
+    ("fact", ["fact", "interesting", "расскажи что-нибудь", "интересн"]),
+    ("plugin", ["plugin", "dolphyplugin", "create", "плагин", "создай", "расширен"]),
+    ("ir", ["ir", "infrared", "remote", "signal", "ик", "инфракрас", "пульт", "сигнал", "частот"]),
+    ("files", ["file", "upload", "read", "import", "save", "файл", "загруз", "прочит", "импорт", "сохрани"]),
+    ("dolphy", ["dolphy", "долфи", "приложени"]),
+    ("weather", ["weather", "погод"]),
+    ("python", ["python", "script", "питон", "скрипт"]),
+    ("android", ["android", "андроид", "kotlin", "котлин", "java"]),
+    ("bluetooth", ["bluetooth", "блютуз", "ble"]),
+]
+
+OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+
+UNARY = {ast.USub: operator.neg, ast.UAdd: operator.pos}
+
+CSS = """<style>
+:root{color-scheme:light dark;--bot:#f1e6ff;--bot-text:#1d1b20;--user:#ff8a00;--text:#1d1b20}
+@media (prefers-color-scheme:dark){:root{--bot:#2b2633;--bot-text:#e6e0e9;--text:#e6e0e9}}
+body{margin:0;font-family:system-ui,sans-serif;background:transparent;color:var(--text)}
+.chat{display:flex;flex-direction:column;gap:8px;padding:8px}
+.row{display:flex}
+.row.user{justify-content:flex-end}
+.bubble{max-width:85%;padding:10px 14px;border-radius:18px;font-size:15px;line-height:1.4;white-space:pre-wrap;background:var(--bot);color:var(--bot-text);animation:pop .35s ease both}
+.row.user .bubble{background:var(--user);color:#fff}
+@keyframes pop{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
+.empty{opacity:.6;text-align:center;padding:24px;font-size:14px}
+</style>"""
+
+SCRIPT = """<script>
+(function(){
+  var el = document.querySelector('[data-typing]');
+  if (el) {
+    var full = el.getAttribute('data-full') || '';
+    var i = 0;
+    el.textContent = '';
+    var t = setInterval(function(){
+      i += 2;
+      el.textContent = full.slice(0, i);
+      if (i >= full.length) { el.textContent = full; clearInterval(t); }
+      window.scrollTo(0, document.body.scrollHeight);
+    }, 16);
+  }
+  window.scrollTo(0, document.body.scrollHeight);
+})();
+</script>"""
+
+
+def _eval(node):
+    if isinstance(node, ast.Expression):
+        return _eval(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in OPS:
+        left = _eval(node.left)
+        right = _eval(node.right)
+        if isinstance(node.op, ast.Pow) and abs(right) > 64:
+            raise ValueError("too big")
+        return OPS[type(node.op)](left, right)
+    if isinstance(node, ast.UnaryOp) and type(node.op) in UNARY:
+        return UNARY[type(node.op)](_eval(node.operand))
+    raise ValueError("unsupported")
+
+
+def generate_source(pid, name, desc, kind):
+    q = json.dumps
+    cls = "Plugin" + "".join(part.capitalize() for part in pid.split("_"))
+    lines = [
+        "__id__ = " + q(pid),
+        "__name__ = " + q(name),
+        '__version__ = "1.1.0"',
+        '__author__ = "wajahat Rocky"',
+        "__description__ = " + q(desc),
+        '__icon__ = "rounded:extension"',
+        '__permissions__ = ["files"]' if kind == KINDS[1] else "__permissions__ = []",
+        "",
+        "import json",
+        "",
+        "",
+        "class " + cls + "(BasePlugin):",
+        "    def on_plugin_load(self):",
+        "        self.add_module(title=" + q(name) + ", description=" + q(desc) + ', icon="extension", screen="main", section="PLUGINS")',
+    ]
+    if kind == KINDS[1]:
+        lines.append('        self.api.registerSettings(' + q(name) + ', json.dumps([{"type": "switch", "key": "enabled", "title": "Enabled", "subtitle": "", "default": True}]), 20)')
+        lines += ["", "    def on_setting_changed(self, payload):", '        self.toast(str(payload["key"]) + ": " + str(payload["value"]))']
+    action = "self.send_test" if kind == KINDS[2] else "self.say"
+    label = "Send test" if kind == KINDS[2] else "Tap me"
+    lines += [
+        "",
+        "    def screen_main(self, ui, api, state):",
+        "        return ui.scaffold(",
+        "            title=" + q(name) + ",",
+        "            content=ui.column([",
+        "                ui.card([",
+        '                    ui.text(' + q(name) + ', "headlineSmall"),',
+        '                    ui.button("' + label + '", ' + action + ')',
+        "                ])",
+        "            ], padding=16, spacing=12)",
+        "        )",
+    ]
+    if kind == KINDS[2]:
+        lines += [
+            "",
+            "    def send_test(self):",
+            "        from java import jarray, jint",
+            "        android = self.api.getAndroid()",
+            "        android.irTransmit(38000, jarray(jint)([9000, 4500, 560, 560, 560, 1690]))",
+        ]
+    else:
+        lines += ["", "    def say(self):", "        self.toast(" + q("Working: " + name) + ")"]
+    return "\n".join(lines) + "\n"
+
+
+class DolphyAssistant(BasePlugin):
+    def _init(self):
+        if not hasattr(self, "history"):
+            self.history = self.get_setting("history", [])
+            self.draft = ""
+            self.pending = -1
+            self.preview = ""
+            self.build_preview = ""
+            self.ir_status = ""
+            self.last_file = ""
+            self.builder = {"name": "", "desc": "", "kind": KINDS[0]}
+            self.selected_uri = ""
+
+    def on_plugin_load(self):
+        self._init()
+        self.add_module(title="Dolphy AI", description="Chat and help", icon="smart_toy", screen="main", section="PLUGINS", order=0)
+        self.add_module(title="Files", description="Browse and import files", icon="folder", screen="files", section="PLUGINS", order=1)
+        self.add_module(title="Plugin Builder", description="Create .dolphyplugin", icon="build", screen="builder", section="PLUGINS", order=2)
+        self.add_module(title="IR Remote", description="Test infrared pulses", icon="settings_input_antenna", screen="ir", section="PLUGINS", order=3)
+
+    def on_plugin_unload(self):
+        if hasattr(self, "history"):
+            self.set_setting("history", self.history[-60:])
+
+    def base_dir(self):
+        """Return this plugin's private files directory (asset_path may be None)."""
+        try:
+            android = self.api.getAndroid()
+            folder = android.pluginFilesDir()
+            path = str(folder.getAbsolutePath()) if folder is not None else ""
+        except Exception:
+            path = ""
+        if not path:
+            # Use Dolphy's documented private file bridge as a safe fallback.
+            path = self.api.getAndroid().filesAbsolute("")
+        if not path:
+            raise RuntimeError("Dolphy could not provide the plugin storage directory.")
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def list_files(self):
+        base = self.base_dir()
+        found = []
+        for root, _dirs, files in os.walk(base):
+            for name in files:
+                found.append(os.path.relpath(os.path.join(root, name), base))
+        return sorted(found)[:200]
+
+    def size_of(self, name):
+        try:
+            return str(max(1, os.path.getsize(os.path.join(self.base_dir(), name)) // 1024)) + " KB"
+        except Exception:
+            return ""
+
+    def calc(self, expr):
+        tree = ast.parse(expr.replace("^", "**"), mode="eval")
+        return _eval(tree)
+
+    def reply_for(self, name):
+        now = datetime.datetime.now()
+        user = self.get_setting("user_name", "")
+        if name == "greet":
+            return ("Hello, " + user + "!" if user else "Hello!") + " How can I help?"
+        if name == "time":
+            return "The time is " + now.strftime("%H:%M") + "."
+        if name == "date":
+            return "Today is " + now.strftime("%d.%m.%Y") + "."
+        if name == "joke":
+            return random.choice(JOKES)
+        if name == "tip":
+            return random.choice(TIPS)
+        if name == "fact":
+            return random.choice(FACTS)
+        return REPLIES[name]
+
+    def answer(self, text):
+        low = text.lower().strip()
+        match = re.search(r"(?:my name is|меня зовут)\s+([a-zа-яё\-]+)", low)
+        if match:
+            name = match.group(1).capitalize()
+            self.set_setting("user_name", name)
+            return "Nice to meet you, " + name + "! I’ll remember that."
+        if re.search(r"brute.?force|password.?guess|hack(?:ing)?|ddos|scan(?:ning)? (?:the )?internet|чужо\w* (сайт|сервер|аккаунт)|брут|подбор парол|взлом|ддос|сканир\w* интернет", low):
+            return REFUSAL
+        for candidate in re.findall(r"[\d\.\+\-\*/\(\)%\^ ]+", low):
+            candidate = candidate.strip()
+            if len(candidate) >= 3 and re.search(r"\d", candidate) and re.search(r"[\+\-\*/%\^]", candidate):
+                try:
+                    return "Result: " + str(self.calc(candidate))
+                except Exception:
+                    pass
+        best, score = None, 0
+        for name, words in INTENTS:
+            s = sum(1 for w in words if re.search(r"(^|[\s,.!?])" + re.escape(w), low))
+            if s > score:
+                best, score = name, s
+        if best:
+            return self.reply_for(best)
+        return random.choice(FALLBACK)
+
+    def send(self):
+        self._init()
+        text = self.draft.strip()
+        if not text:
+            return
+        self.history.append({"role": "user", "text": text})
+        self.history.append({"role": "bot", "text": self.answer(text)})
+        self.history = self.history[-60:]
+        self.pending = len(self.history) - 1
+        self.draft = ""
+        self.set_setting("history", self.history)
+        self.refresh()
+
+    def clear(self):
+        self._init()
+        self.history = []
+        self.pending = -1
+        self.set_setting("history", [])
+        self.refresh()
+
+    def on_draft(self, value):
+        self.draft = str(value)
+
+    def render_chat(self):
+        self._init()
+        bubbles = []
+        for i, m in enumerate(self.history):
+            text = html.escape(m["text"])
+            if m["role"] == "user":
+                bubbles.append('<div class="row user"><div class="bubble">' + text + "</div></div>")
+            elif i == self.pending:
+                bubbles.append('<div class="row"><div class="bubble" data-typing data-full="' + text + '"></div></div>')
+            else:
+                bubbles.append('<div class="row"><div class="bubble">' + text + "</div></div>")
+        self.pending = -1
+        if not bubbles:
+            bubbles.append('<div class="empty">Type something, for example “help”</div>')
+        return CSS + '<div class="chat">' + "".join(bubbles) + "</div>" + SCRIPT
+
+    def open_external(self, url):
+        """Open a web URL through Dolphy's documented Android bridge."""
+        try:
+            ok = bool(self.api.getAndroid().openUrl(str(url)))
+            if not ok:
+                self.toast("Could not open the link. Check your internet connection and Android app settings.")
+            return ok
+        except Exception as e:
+            self.toast("Could not open the link: " + str(e))
+            return False
+
+    def open_author_music(self):
+        # Opens the supplied YouTube track in YouTube or the browser.
+        self.open_external("https://youtu.be/7AxqxlZlhik?si=_jTw3dromSkDKbnG")
+
+    def open_chatgpt_online(self):
+        # Open ChatGPT inside this plugin's native WebView screen.
+        self.navigate("chatgpt")
+
+    def screen_chatgpt(self, ui, api, state):
+        return ui.scaffold(
+            title="ChatGPT",
+            content=ui.column([
+                ui.webview(url="https://chatgpt.com/", fill_max_size=True, height=720),
+                ui.button("Back to assistant", lambda: self.navigate("main"), fill_max_width=True),
+            ], padding=8, spacing=8, fill_max_size=True),
+        )
+
+    def select_file(self):
+        """Open Android's system document picker with a real MIME type."""
+        try:
+            from android.content import Intent
+            activity = self.api.getActivity()
+            if activity is None:
+                raise RuntimeError("Dolphy did not provide the current Android activity.")
+            intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            intent.addCategory(Intent.CATEGORY_OPENABLE)
+            intent.setType("*/*")
+            activity.startActivityForResult(intent, 7314)
+            self.toast("Choose a file from your device.")
+        except Exception as e:
+            self.toast("Could not open the Android file picker: " + str(e))
+
+    def on_activity_result(self, request_code, result_code, data):
+        """Import the selected document into this plugin's private storage."""
+        try:
+            if int(request_code) != 7314 or data is None:
+                return
+            from android.app import Activity
+            if int(result_code) != int(Activity.RESULT_OK):
+                return
+            uri = data.getData()
+            if uri is None:
+                self.toast("No file was selected.")
+                return
+            android = self.api.getAndroid()
+            result = android.importUriToSandbox(uri, "imports/selected_file", False, 12000000)
+            self.selected_uri = str(uri.toString())
+            self.last_file = "imports/selected_file"
+            self.preview = "File imported successfully.\n\n" + str(result)
+            self.toast("File imported into Dolphy plugin storage.")
+            self.refresh()
+        except Exception as e:
+            self.toast("Could not import the selected file: " + str(e))
+
+    def on_event(self, name, payload):
+        # Support hosts that forward Android picker results as plugin events.
+        if str(name).lower() in ("activity_result", "on_activity_result"):
+            try:
+                if isinstance(payload, dict):
+                    self.on_activity_result(
+                        payload.get("requestCode", payload.get("request_code", -1)),
+                        payload.get("resultCode", payload.get("result_code", 0)),
+                        payload.get("data"),
+                    )
+            except Exception as e:
+                self.toast("File selection error: " + str(e))
+
+    def screen_main(self, ui, api, state):
+        self._init()
+        return ui.scaffold(
+            title="Dolphy AI",
+            content=ui.column([
+                ui.webview(html=self.render_chat(), height=380),
+                ui.text_field(self.draft, on_change=self.on_draft, label="Message", single_line=False),
+                ui.button("Send", self.send, fill_max_width=True),
+                ui.button("ChatGPT Online", self.open_chatgpt_online, fill_max_width=True),
+                ui.button("Wajahat Rocky ♪", self.open_author_music, fill_max_width=True),
+                ui.row([
+                    ui.button("Files", lambda: self.navigate("files")),
+                    ui.button("Plugins", lambda: self.navigate("builder")),
+                    ui.button("IR", lambda: self.navigate("ir")),
+                ], spacing=8),
+                ui.button("Clear chat", self.clear, fill_max_width=True),
+            ], padding=12, spacing=10, fill_max_size=True),
+        )
+
+    def make_open(self, name):
+        return lambda: self.open_file(name)
+
+    def open_file(self, name):
+        self._init()
+        self.last_file = name
+        try:
+            with open(os.path.join(self.base_dir(), name), "r", encoding="utf-8", errors="replace") as f:
+                self.preview = f.read(20000)
+        except Exception as e:
+            self.preview = "Could not read file: " + str(e)
+        self.refresh()
+
+    def import_last(self):
+        self._init()
+        try:
+            result = self.apply_asset("ir_remote", self.last_file, os.path.splitext(os.path.basename(self.last_file))[0])
+            self.toast("Imported" if result.get("ok") else "Not imported")
+        except Exception as e:
+            self.toast("Import error: " + str(e))
+
+    def save_chat(self):
+        self._init()
+        lines = [("You: " if m["role"] == "user" else "Dolphy: ") + m["text"] for m in self.history]
+        with open(os.path.join(self.base_dir(), "chat.txt"), "w", encoding="utf-8") as f:
+            f.write("\n\n".join(lines))
+        self.toast("Chat saved to chat.txt")
+        self.open_file("chat.txt")
+
+    def screen_files(self, ui, api, state):
+        self._init()
+        rows = [
+            ui.function_row(name, description=self.size_of(name), icon="description", on_click=self.make_open(name))
+            for name in self.list_files()
+        ]
+        if not rows:
+            rows.append(ui.text("No files yet. Save the chat or create a plugin.", "bodyMedium"))
+        controls = [ui.button("Select file from device", self.select_file, fill_max_width=True), ui.button("Save chat to file", self.save_chat, fill_max_width=True)]
+        if self.selected_uri:
+            controls.append(ui.text("Selected: " + self.selected_uri, "bodySmall"))
+        if self.last_file.endswith(".ir"):
+            controls.append(ui.button("Import as remote", self.import_last, fill_max_width=True))
+        return ui.scaffold(
+            title="Files",
+            content=ui.column(
+                [ui.segmented_list(rows), ui.log_panel(self.preview or "Select a file", max_height=260)] + controls,
+                padding=16, spacing=12, fill_max_size=True,
+            ),
+        )
+
+    def make_setter(self, key):
+        def setter(value):
+            self.builder[key] = str(value)
+        return setter
+
+    def set_kind(self, value):
+        self._init()
+        self.builder["kind"] = str(value)
+        self.refresh()
+
+    def build_plugin(self):
+        self._init()
+        b = self.builder
+        name = b["name"].strip() or "My Plugin"
+        pid = re.sub(r"[^a-z0-9_]", "_", name.lower().replace(" ", "_")).strip("_")[:60] or "custom_plugin"
+        desc = b["desc"].strip() or "Created by Dolphy Assistant"
+        source = generate_source(pid, name, desc, b["kind"])
+        folder = os.path.join(self.base_dir(), "generated")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, pid + ".dolphyplugin"), "w", encoding="utf-8") as f:
+            f.write(source)
+        self.build_preview = source
+        self.last_file = os.path.join("generated", pid + ".dolphyplugin")
+        self.toast("Created. Open the file in Files and tap Install.")
+        self.refresh()
+
+    def screen_builder(self, ui, api, state):
+        self._init()
+        b = self.builder
+        return ui.scaffold(
+            title="Plugin Builder",
+            content=ui.column([
+                ui.text_field(b["name"], on_change=self.make_setter("name"), label="Name"),
+                ui.text_field(b["desc"], on_change=self.make_setter("desc"), label="Description", single_line=False),
+                ui.dropdown(KINDS, b["kind"], on_select=self.set_kind, label="Type"),
+                ui.button("Create .dolphyplugin", self.build_plugin, fill_max_width=True),
+                ui.log_panel(self.build_preview or "Your plugin source code will appear here", max_height=320),
+            ], padding=16, spacing=12, fill_max_size=True),
+        )
+
+    def send_pattern(self, frequency, pattern):
+        self._init()
+        try:
+            from java import jarray, jint
+            android = self.api.getAndroid()
+            ok = android.irTransmit(int(frequency), jarray(jint)([int(v) for v in pattern]))
+            self.ir_status = "Sent: " + str(ok)
+        except Exception as e:
+            self.ir_status = "IR error: " + str(e)
+        self.refresh()
+
+    def test_pulse(self):
+        self.send_pattern(38000, [9000, 4500, 560, 560, 560, 1690, 560, 560])
+
+    def make_send(self, remote):
+        return lambda: self.send_pattern(remote.get("frequency", 38000), remote.get("pattern", []))
+
+    def screen_ir(self, ui, api, state):
+        self._init()
+        remotes = self.get_setting("ir_remotes", [])
+        rows = [
+            ui.function_row(r.get("name", "Remote"), description=str(r.get("frequency", 38000)) + " Hz", icon="settings_remote", on_click=self.make_send(r))
+            for r in remotes
+        ]
+        if not rows:
+            rows.append(ui.text("No remotes added yet. Import an .ir file from Files.", "bodyMedium"))
+        return ui.scaffold(
+            title="IR Remote",
+            content=ui.column([
+                ui.button("Test pulse (38 kHz)", self.test_pulse, fill_max_width=True),
+                ui.segmented_list(rows),
+                ui.log_panel(self.ir_status or "Status will appear here", max_height=200),
+            ], padding=16, spacing=12, fill_max_size=True),
+        )
