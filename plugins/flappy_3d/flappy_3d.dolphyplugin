@@ -59,7 +59,7 @@ class FlappyBird3D(BasePlugin):
 
 GAME_HTML = r'''
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
@@ -105,21 +105,21 @@ h1 span{color:#ffd23f;margin-left:.2em}
   <div id="score">0</div>
   <div id="ready" class="panel show">
     <h1>FLAPPY<span>3D</span></h1>
-    <div class="sub">Нажми, чтобы взлететь</div>
+    <div class="sub">Tap to fly</div>
     <div class="tap"></div>
-    <div class="chip">Рекорд: <b id="bestR">0</b></div>
+    <div class="chip">Best: <b id="bestR">0</b></div>
   </div>
   <div id="over" class="panel">
     <div class="card">
-      <div class="t">Игра окончена</div>
+      <div class="t">Game Over</div>
       <div class="medal" id="medal"></div>
-      <div class="stats"><div><small>Счёт</small><b id="sc">0</b></div><div><small>Рекорд</small><b id="bs">0</b></div></div>
-      <div class="again">Играть снова</div>
+      <div class="stats"><div><small>Score</small><b id="sc">0</b></div><div><small>Best</small><b id="bs">0</b></div></div>
+      <div class="again">Play Again</div>
     </div>
   </div>
-  <button id="mute" aria-label="Звук">🔊</button>
+  <button id="mute" aria-label="Sound">🔊</button>
   <div id="flash"></div>
-  <div id="nogl">Не удалось запустить WebGL.<br>Игра требует поддержки 3D-графики в WebView.</div>
+  <div id="nogl">Failed to initialize WebGL.<br>This game requires 3D graphics support in WebView.</div>
 </div>
 <script>
 (function(){
