@@ -1,0 +1,35 @@
+name: Plugin One-by-One Validation CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  validate-plugins:
+    name: Validate All Dolphy Plugins
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run one-by-one plugin tests
+        run: |
+          python3 scripts/validate_plugins.py             --index index.json             --report plugin_report.json             --markdown plugin_report.md
+          cat plugin_report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload plugin validation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dolphy-plugin-validation-report
+          path: |
+            plugin_report.json
+            plugin_report.md

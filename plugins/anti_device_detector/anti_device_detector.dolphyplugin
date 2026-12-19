@@ -1,16 +1,19 @@
 __id__ = "anti_device_detector"
 __name__ = "Anti Device Detector"
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __author__ = "(Dolphy User) L1tWin"
 __icon__ = "rounded:visibility_off"
-__description__ = "Режим снижения заметности устройства: отключает Bluetooth, Wi-Fi, NFC и геолокацию"
-__permissions__ = []
+__description__ = "Low-visibility mode: disables Bluetooth, Wi-Fi, NFC, and location services (OmniShizuku compatible)"
+__permissions__ = ["wifi", "bluetooth", "shizuku"]
+
+OMNISHIZUKU_PERMISSION = "com.krishna.omnishizuku.permission.API_V23"
+
 
 class AntiDeviceDetector(BasePlugin):
     def on_plugin_load(self):
         self.add_module(
             title="Anti Device Detector",
-            description="Снижение заметности для сканеров",
+            description="Reduces device visibility to nearby scanners (OmniShizuku / Shizuku)",
             icon="visibility_off",
             screen="main",
             section="PLUGINS"
@@ -22,16 +25,35 @@ class AntiDeviceDetector(BasePlugin):
     def _device(self):
         return self.api.getDevice()
 
+    def _run_privileged(self, command):
+        """Runs a command via shell, OmniShizuku/Shizuku bridge, or gracefully ignores failure."""
+        try:
+            return self.shell(command)
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "shizuku"):
+                return self.shizuku(command)
+        except Exception:
+            pass
+        try:
+            device = self._device()
+            if hasattr(device, "shizukuShell"):
+                return device.shizukuShell(command)
+        except Exception:
+            pass
+        return None
+
     def _bt_enabled(self):
         try:
             return bool(self._android().btIsEnabled())
-        except:
+        except Exception:
             return False
 
     def _wifi_enabled(self):
         try:
             return bool(self._android().wifiIsEnabled())
-        except:
+        except Exception:
             return False
 
     def _disable_bt(self):
@@ -39,46 +61,28 @@ class AntiDeviceDetector(BasePlugin):
             a = self._android()
             a.btDisable()
             a.btSetName("Android")
-        except:
+        except Exception:
             pass
 
     def _disable_wifi(self):
         try:
             self._android().wifiDisconnect()
-        except:
+        except Exception:
             pass
-        try:
-            self.shell("svc wifi disable")
-        except:
-            try:
-                self.shizuku("svc wifi disable")
-            except:
-                pass
+        self._run_privileged("svc wifi disable")
 
     def _disable_nfc(self):
-        try:
-            self.shell("svc nfc disable")
-        except:
-            try:
-                self.shizuku("svc nfc disable")
-            except:
-                pass
+        self._run_privileged("svc nfc disable")
 
     def _disable_location(self):
-        try:
-            self.shell("settings put secure location_mode 0")
-        except:
-            try:
-                self.shizuku("settings put secure location_mode 0")
-            except:
-                pass
+        self._run_privileged("settings put secure location_mode 0")
 
     def _try_mac_spoof(self):
         try:
             d = self._device()
             if d.rootAvailable():
                 d.rootMacSpoof("wlan0", "02:00:00:00:00:00", lambda r: None)
-        except:
+        except Exception:
             pass
 
     def activate(self):
@@ -88,12 +92,12 @@ class AntiDeviceDetector(BasePlugin):
         self._disable_location()
         self._try_mac_spoof()
         self.set_setting("active", True)
-        self.toast("Anti Device Detector включён")
+        self.toast("Anti Device Detector enabled")
         self.refresh()
 
     def deactivate(self):
         self.set_setting("active", False)
-        self.toast("Anti Device Detector выключен")
+        self.toast("Anti Device Detector disabled")
         self.refresh()
 
     def screen_main(self, ui, api, state):
@@ -101,7 +105,7 @@ class AntiDeviceDetector(BasePlugin):
         bt = self._bt_enabled()
         wifi = self._wifi_enabled()
 
-        status = "АКТИВЕН" if active else "ВЫКЛЮЧЕН"
+        status = "ACTIVE" if active else "DISABLED"
         color = "error" if active else "success"
 
         def on_toggle():
@@ -114,24 +118,24 @@ class AntiDeviceDetector(BasePlugin):
             title="Anti Device Detector",
             content=ui.column([
                 ui.card([
-                    ui.text("Статус", "titleMedium"),
+                    ui.text("Status", "titleMedium"),
                     ui.spacer(height=8),
                     ui.text(status, "headlineSmall", color=color),
                     ui.spacer(height=4),
-                    ui.text("Отключает Bluetooth, Wi-Fi, NFC и геолокацию", "bodySmall", color="muted")
+                    ui.text("Disables Bluetooth, Wi-Fi, NFC, and location services", "bodySmall", color="muted")
                 ], padding=16),
 
                 ui.card([
-                    ui.text("Текущее состояние", "titleMedium"),
+                    ui.text("Current State", "titleMedium"),
                     ui.spacer(height=8),
-                    ui.text("Bluetooth: " + ("включён" if bt else "выключен"), "bodyMedium"),
-                    ui.text("Wi-Fi: " + ("включён" if wifi else "выключен"), "bodyMedium"),
-                    ui.text("NFC: управляется через svc", "bodyMedium"),
-                    ui.text("Геолокация: управляется через settings", "bodyMedium")
+                    ui.text("Bluetooth: " + ("enabled" if bt else "disabled"), "bodyMedium"),
+                    ui.text("Wi-Fi: " + ("enabled" if wifi else "disabled"), "bodyMedium"),
+                    ui.text("NFC: controlled via svc", "bodyMedium"),
+                    ui.text("Location: controlled via settings", "bodyMedium")
                 ], padding=16),
 
                 ui.button(
-                    "Выключить" if active else "Включить",
+                    "Disable" if active else "Enable",
                     on_toggle,
                     style="filled",
                     fill_max_width=True
@@ -139,10 +143,10 @@ class AntiDeviceDetector(BasePlugin):
 
                 ui.spacer(height=8),
                 ui.card([
-                    ui.text("Важно", "titleSmall"),
+                    ui.text("Important", "titleSmall"),
                     ui.spacer(height=6),
                     ui.text(
-                        "Полная невидимость невозможна. Плагин отключает основные радиомодули и снижает вероятность обнаружения. Сотовые сети и уже установленные приложения могут продолжать работать. Для svc/settings желателен Root или Shizuku.",
+                        "Complete invisibility is not possible. This plugin disables primary radios to reduce discoverability. Cellular networks and installed apps may continue operating. Root, Shizuku, or OmniShizuku is recommended for svc/settings commands.",
                         "bodySmall",
                         color="muted"
                     )
