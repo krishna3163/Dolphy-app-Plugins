@@ -3,16 +3,18 @@ __name__ = "Dolphy Performance Booster"
 __version__ = "1.0.0"
 __author__ = "Developer"
 __icon__ = "rounded:speed"
-__description__ = "Оптимизация работы Dolphy и задействование ресурсов устройства через Shizuku"
+__description__ = "Optimize Dolphy performance and leverage device resources via Shizuku / OmniShizuku"
 __permissions__ = ["shizuku", "shell"]
+
+OMNISHIZUKU_PERMISSION = "com.krishna.omnishizuku.permission.API_V23"
 
 import gc
 
 class DolphyPerformanceBooster(BasePlugin):
     def on_plugin_load(self):
         self.add_module(
-            title="Ускорение Dolphy",
-            description="Управление ресурсами, памятью и Shizuku-оптимизацией",
+            title="Dolphy Booster",
+            description="Manage resources, memory, and Shizuku / OmniShizuku optimization",
             icon="speed",
             screen="main",
             section="PLUGINS"
@@ -23,31 +25,31 @@ class DolphyPerformanceBooster(BasePlugin):
         shizuku_avail = device.shizukuAvailable()
         shizuku_perm = device.shizukuHasPermission() if shizuku_avail else False
 
-        status_text = "Доступен и активен" if shizuku_perm else ("Запущен, нет прав" if shizuku_avail else "Не запущен")
+        status_text = "Available and active" if shizuku_perm else ("Running, no permission" if shizuku_avail else "Not running")
 
         cards = [
             ui.card([
-                ui.text("Статус Shizuku", "titleMedium"),
+                ui.text("Shizuku Status", "titleMedium"),
                 ui.spacer(4),
-                ui.text(f"Состояние: {status_text}", "bodyMedium"),
+                ui.text(f"State: {status_text}", "bodyMedium"),
                 ui.spacer(8),
-                ui.button("Запросить права Shizuku", self.request_shizuku, enabled=shizuku_avail)
+                ui.button("Request Shizuku Permission", self.request_shizuku, enabled=shizuku_avail)
             ]),
             ui.spacer(12),
             ui.card([
-                ui.text("Базовая оптимизация", "titleMedium"),
+                ui.text("Basic Optimization", "titleMedium"),
                 ui.spacer(4),
-                ui.text("Работает без специальных прав. Освобождает неиспользуемую память Python и сборщика мусора.", "bodySmall"),
+                ui.text("Works without special permissions. Frees unused Python memory via garbage collection.", "bodySmall"),
                 ui.spacer(8),
-                ui.bounce_button("Очистить память Python", self.clean_python_memory)
+                ui.bounce_button("Clean Python Memory", self.clean_python_memory)
             ]),
             ui.spacer(12),
             ui.card([
-                ui.text("Максимальное ускорение (Shizuku)", "titleMedium"),
+                ui.text("Maximum Boost (Shizuku)", "titleMedium"),
                 ui.spacer(4),
-                ui.text("Снимает ограничения фонового режима Doze, очищает системные кеши и задает высокий приоритет процессу.", "bodySmall"),
+                ui.text("Removes background Doze limits, trims system caches, and allows background execution.", "bodySmall"),
                 ui.spacer(8),
-                ui.button("Активировать турбо-режим", self.apply_shizuku_boost, enabled=shizuku_perm, fill_max_width=True)
+                ui.button("Activate Turbo Mode", self.apply_shizuku_boost, enabled=shizuku_perm, fill_max_width=True)
             ])
         ]
 
@@ -60,29 +62,29 @@ class DolphyPerformanceBooster(BasePlugin):
         device = self.api.getDevice()
         if device.shizukuAvailable():
             device.shizukuRequestPermission()
-            self.toast("Запрос прав Shizuku отправлен")
+            self.toast("Shizuku permission request sent")
         else:
-            self.toast("Shizuku не запущен")
+            self.toast("Shizuku is not running")
         self.refresh()
 
     def clean_python_memory(self):
         gc.collect()
-        self.toast("Память Python успешно очищена")
+        self.toast("Python memory cleared successfully")
         self.refresh()
 
     def apply_shizuku_boost(self):
         device = self.api.getDevice()
         if not device.shizukuHasPermission():
-            self.toast("Требуются права Shizuku")
+            self.toast("Shizuku permission is required")
             return
 
         pkg_name = "com.droid.dolphy"
-        
+
         self.shizuku(f"dumpsys deviceidle whitelist +{pkg_name}")
         self.shizuku(f"cmd appops set {pkg_name} RUN_IN_BACKGROUND allow")
         self.shizuku("pm trim-caches 256M")
-        
+
         gc.collect()
-        
-        self.toast("Максимальное ускорение применено!")
+
+        self.toast("Maximum boost applied!")
         self.refresh()

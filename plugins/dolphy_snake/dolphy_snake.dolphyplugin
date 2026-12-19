@@ -2,7 +2,7 @@ __id__ = "dolphy_snake"
 __name__ = "Dolphy Snake"
 __version__ = "1.0.2"
 __author__ = "@CMEPTOHOCTNbIY"
-__description__ = "Классическая Змейка"
+__description__ = "Classic Snake game"
 __icon__ = "rounded:sports_esports"
 __permissions__ = []
 
@@ -24,8 +24,8 @@ class DolphySnake(BasePlugin):
             self.speed = saved_speed
 
         self.add_module(
-            title="Змейка",
-            description="Мини-игра Змейка от @CMEPTOHOCTNbIY",
+            title="Snake",
+            description="Classic Snake mini-game by @CMEPTOHOCTNbIY",
             icon="sports_esports",
             screen="main",
             section="PLUGINS",
@@ -146,17 +146,17 @@ canvas {{
 </head>
 <body>
   <div class="top-bar">
-    <span class="pts">Счёт: <span id="pts">0</span></span>
-    <span class="hint" id="state-lbl">Свайп или кнопки</span>
-    <span class="rec">Рекорд: <span id="rec">0</span></span>
+    <span class="pts">Score: <span id="pts">0</span></span>
+    <span class="hint" id="state-lbl">Swipe or use buttons</span>
+    <span class="rec">Best: <span id="rec">0</span></span>
   </div>
 
   <div class="field-box">
     <canvas id="c" width="304" height="304"></canvas>
     <div id="menu" class="menu-layer">
       <h2 id="title-txt">DOLPHY SNAKE</h2>
-      <p id="desc-txt">Собирай яблоки, не врезайся в себя.<br>Стены переносят на другой край.</p>
-      <button type="button" class="play-btn" id="play-btn">ИГРАТЬ</button>
+      <p id="desc-txt">Collect apples and avoid running into yourself.<br>Walls wrap around to the opposite side.</p>
+      <button type="button" class="play-btn" id="play-btn">PLAY</button>
     </div>
   </div>
 
@@ -248,7 +248,7 @@ canvas {{
     queuedWay = {{ x: 1, y: 0 }};
     score = 0;
     ptsEl.textContent = "0";
-    stateEl.textContent = "В игре";
+    stateEl.textContent = "Playing";
     placeApple();
     active = true;
     menuEl.className = "menu-layer hidden";
@@ -271,13 +271,13 @@ canvas {{
       clearInterval(loopId);
       loopId = null;
     }}
-    stateEl.textContent = "Конец игры";
+    stateEl.textContent = "Game over";
     try {{
       if (navigator.vibrate) navigator.vibrate([80, 40, 120]);
     }} catch (err) {{}}
-    titleEl.textContent = "ИГРА ОКОНЧЕНА";
-    descEl.innerHTML = "Счёт: <b>" + score + "</b> · Рекорд: <b>" + bestScore + "</b>";
-    playBtn.textContent = "ЕЩЁ РАЗ";
+    titleEl.textContent = "GAME OVER";
+    descEl.innerHTML = "Score: <b>" + score + "</b> · Best: <b>" + bestScore + "</b>";
+    playBtn.textContent = "PLAY AGAIN";
     menuEl.className = "menu-layer";
   }}
 
@@ -418,16 +418,16 @@ canvas {{
 
     def screen_main(self, ui, api, state):
         speed_row = ui.row([
-            ui.chip("Медленно", selected=(self.speed == "slow"), on_click=lambda: self.change_speed("slow")),
-            ui.chip("Нормально", selected=(self.speed == "normal"), on_click=lambda: self.change_speed("normal")),
-            ui.chip("Быстро", selected=(self.speed == "fast"), on_click=lambda: self.change_speed("fast")),
+            ui.chip("Slow", selected=(self.speed == "slow"), on_click=lambda: self.change_speed("slow")),
+            ui.chip("Normal", selected=(self.speed == "normal"), on_click=lambda: self.change_speed("normal")),
+            ui.chip("Fast", selected=(self.speed == "fast"), on_click=lambda: self.change_speed("fast")),
         ], spacing=8)
 
         return ui.scaffold(
             title="Dolphy Snake",
             content=ui.column([
                 ui.card([
-                    ui.text("Скорость змейки", "labelSmall", color="secondary"),
+                    ui.text("Snake speed", "labelSmall", color="secondary"),
                     speed_row,
                 ], padding=10),
                 ui.card([
@@ -435,4 +435,3 @@ canvas {{
                 ], padding=4),
             ], padding=10, spacing=8, fill_max_size=False),
         )
-
