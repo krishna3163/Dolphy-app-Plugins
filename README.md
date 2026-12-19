@@ -6,7 +6,7 @@ This README lists the **45 catalog entries** currently published in [`index.json
 
 ## Plugin catalog
 
-Each entry includes a short summary, catalog version, and a direct `.dolphyplugin` file link where the file is available. On Android, use the **Download .dolphyplugin** link in this table. The links point to GitHub's file-download route (`github.com/.../raw/...?...download=1`). Browser behavior can vary: some browsers download the file, while others may display the file contents. The fallback steps below explain how to save the actual file.
+Each entry includes a short summary, catalog version, and a GitHub file-page link for the `.dolphyplugin` file where available. These links open GitHub's file viewer, not a guaranteed direct download. On the file page, use GitHub's **Download raw file** control to save the original plugin file.
 
 | Plugin | Description | Version | File |
 |---|---|---:|---|
@@ -60,13 +60,12 @@ Each entry includes a short summary, catalog version, and a direct `.dolphyplugi
 
 ## How to install a plugin
 
-1. On Android, tap **Download .dolphyplugin** beside the plugin you want.
-2. If the browser downloads the file, open it from the Downloads notification or the Downloads folder and choose Dolphy when Android asks which app should open it.
-3. If the browser displays the plugin contents as text instead of downloading it, do **not** save that page as a `.txt` file. Long-press the download link and choose **Download link** (Chrome) or use the browser's **Download** option from its menu. On desktop, right-click the link and choose **Save link as…**.
-4. Check that the saved filename ends in `.dolphyplugin` (not `.txt` or `.html`). Then open the downloaded file from your file manager and choose Dolphy.
-5. Review the plugin name, author, version, description, and requested capabilities/permissions in Dolphy's preview. Tap **Install** only if you trust the source and understand the permissions.
+1. On Android, tap **Download .dolphyplugin** beside the plugin you want. This opens the plugin's GitHub file page.
+2. On that page, tap GitHub's **Download raw file** button/control to download the original `.dolphyplugin` file. Do not copy the displayed source code or save the page as `.txt` or `.html`.
+3. Open the downloaded file from the Downloads notification, Downloads folder, or file manager, then choose Dolphy when Android asks which app should open it.
+4. Review the plugin name, author, version, description, and requested capabilities/permissions in Dolphy's preview. Tap **Install** only if you trust the source and understand the permissions.
 
-No ZIP archive or manual extraction is needed for entries with a direct download link. A browser cannot always be forced by a README link to download instead of previewing a file; use the browser's **Download link** action if it opens as text. Some plugins may require Shizuku, root access, specific Android features, or compatible external hardware.
+No ZIP archive or manual extraction is needed. The README links open GitHub file pages; the actual download is started with GitHub's **Download raw file** control. Some plugins may require Shizuku, root access, specific Android features, or compatible external hardware. Some plugins may require Shizuku, root access, specific Android features, or compatible external hardware.
 
 Not every catalog entry is necessarily compatible with every Android device or Dolphy version. Check the plugin's own documentation before installation.
 
