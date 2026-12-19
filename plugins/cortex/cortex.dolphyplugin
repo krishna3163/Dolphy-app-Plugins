@@ -3,7 +3,7 @@ __name__ = "Cortex"
 __version__ = "1.0.0"
 __author__ = "h3rovnik"
 __icon__ = "rounded:palette"
-__description__ = "Преобразователь текста в стилизованные шрифты"
+__description__ = "Convert text into stylized Unicode fonts"
 __permissions__ = []
 
 fonts = {
@@ -155,9 +155,9 @@ class Cortex(BasePlugin):
         def copy_output():
             if self.output_text:
                 api.getAndroid().clipboardSet(self.output_text)
-                self.toast("Скопировано")
+                self.toast("Copied")
             else:
-                self.toast("Нет текста")
+                self.toast("No text")
 
         def clear_all():
             self.input_text = ""
@@ -187,13 +187,13 @@ class Cortex(BasePlugin):
         ], spacing=4)
         items.append(row3)
 
-        items.append(ui.text_field(value=self.input_text, label="Введите текст", on_change=update_input))
+        items.append(ui.text_field(value=self.input_text, label="Enter text", on_change=update_input))
 
-        items.append(ui.text(self.output_text if self.output_text else "Преобразованный текст", style="bodyMedium"))
+        items.append(ui.text(self.output_text if self.output_text else "Transformed text", style="bodyMedium"))
 
         items.append(ui.row([
-            ui.button("Копировать", on_click=copy_output, style="text"),
-            ui.button("Очистить", on_click=clear_all, style="text")
+            ui.button("Copy", on_click=copy_output, style="text"),
+            ui.button("Clear", on_click=clear_all, style="text")
         ], spacing=8))
 
         return ui.scaffold(
