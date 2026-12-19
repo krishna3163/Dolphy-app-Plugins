@@ -1,4 +1,4 @@
-name: Plugin One-by-One Validation CI
+name: Plugin Compatibility & Validation CI
 
 on:
   push:
@@ -20,9 +20,15 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Run one-by-one plugin tests
+      - name: Validate validator script syntax
+        run: python3 -m py_compile scripts/validate_plugins.py
+
+      - name: Run one-by-one plugin validation and OmniShizuku check
         run: |
-          python3 scripts/validate_plugins.py             --index index.json             --report plugin_report.json             --markdown plugin_report.md
+          python3 scripts/validate_plugins.py \
+            --index index.json \
+            --report plugin_report.json \
+            --markdown plugin_report.md
           cat plugin_report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload plugin validation report
