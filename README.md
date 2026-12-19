@@ -6,11 +6,11 @@ This README lists the **45 catalog entries** currently published in [`index.json
 
 ## Plugin catalog
 
-Each entry includes a short summary, catalog version, and a direct `.dolphyplugin` install-file link where the file is available. On Android, use the **Install .dolphyplugin** link in this table. These links use GitHub's download route with `?download=1`; do not use or share a `raw.githubusercontent.com` URL, because that URL may display the plugin source as text instead of prompting a download.
+Each entry includes a short summary, catalog version, and a direct `.dolphyplugin` file link where the file is available. On Android, use the **Download .dolphyplugin** link in this table. The links point to GitHub's file-download route (`github.com/.../raw/...?...download=1`). Browser behavior can vary: some browsers download the file, while others may display the file contents. The fallback steps below explain how to save the actual file.
 
-| Plugin | Description | Version | Download |
+| Plugin | Description | Version | File |
 |---|---|---:|---|
-| **Anti Device Detector** | About the plugin: Device Visibility Reduction Mode: A feature designed to reduce the ability to detect the device. When activated, Bluetooth, Wi-Fi, NFC, and location… | 1.0.0 | [Install .dolphyplugin](https://github.com/krishna3163/Dolphy-app-Plugins/raw/refs/heads/main/plugins/anti_device_detector/anti_device_detector.dolphyplugin?download=1) |
+| **Anti Device Detector** | About the plugin: Device Visibility Reduction Mode: A feature designed to reduce the ability to detect the device. When activated, Bluetooth, Wi-Fi, NFC, and location… | 1.0.0 | [Download .dolphyplugin](https://github.com/krishna3163/Dolphy-app-Plugins/raw/refs/heads/main/plugins/anti_device_detector/anti_device_detector.dolphyplugin?download=1) |
 | **ASCII Text Generator** | ASCII Text Generator – Create a wide variety of ASCII text in a split second! The most popular and iconic ASCII fonts are already built into the plugin. Enjoy! | 1.1.0 | [Install .dolphyplugin](https://github.com/krishna3163/Dolphy-app-Plugins/raw/refs/heads/main/plugins/ascii_text_generator/ascii_text_generator.dolphyplugin?download=1) |
 | **Battery Level Changer + GPS Spoofer** | Changes GPS location and battery level (visual) using Shizuku (does not work on Google Maps). | 3.2.0 | [Install .dolphyplugin](https://github.com/krishna3163/Dolphy-app-Plugins/raw/refs/heads/main/plugins/battery_level_changer_gps_spoofer/battery_level_changer_gps_spoofer.dolphyplugin?download=1) |
 | **Battery Visual** | Battery Visual – is a plugin for DOLPHY that allows you to visually set the battery percentage (from 0% to 100%) via Shizuku and revert to the actual value. | 1.1 | [Install .dolphyplugin](https://github.com/krishna3163/Dolphy-app-Plugins/raw/refs/heads/main/plugins/battery_visual/battery_visual.dolphyplugin?download=1) |
@@ -56,16 +56,17 @@ Each entry includes a short summary, catalog version, and a direct `.dolphyplugi
 | **Строительный уровень (Bubble Level)** | Digital bubble level for Dolphy: live tilt bubble, Floor / Wall / Slope % modes, Zero calibration, Hold, sound & vibration when level, adjustable threshold,… | 1.1.0 | [Install .dolphyplugin](https://github.com/krishna3163/Dolphy-app-Plugins/raw/refs/heads/main/plugins/stroitelnyy_uroven_bubble_level/stroitelnyy_uroven_bubble_level.dolphyplugin?download=1) |
 | **Эквалайзер** | What?.. WHAT!?! You didn't ask, but I made it anyway! A system-wide equalizer with a Web UI. Python + Java, Glass Bar compatibility. Guess we're playing Minecraft) ⚠️… | 1.4.40 | [Install .dolphyplugin](https://github.com/krishna3163/Dolphy-app-Plugins/raw/refs/heads/main/plugins/ekvalayzer/ekvalayzer.dolphyplugin?download=1) |
 
-> **Download note:** Some entries are listed for catalog transparency but do not have a ZIP download link here because their described functionality includes wireless disruption, password brute-forcing, or exploit-oriented capabilities. Open their source folder to review the files and project context. Only test security tools on systems and networks you own or are explicitly authorized to assess.
+> **Catalog note:** Some entries are listed for transparency but do not have a direct-download link in this README because their described functionality includes wireless disruption, password brute-forcing, or exploit-oriented capabilities. Open their source folder to review the files and project context. Only test security tools on systems and networks you own or are explicitly authorized to assess.
 
 ## How to install a plugin
 
-1. On your Android device, tap **Install .dolphyplugin** beside the plugin you want in the table above (avoid copied `raw.githubusercontent.com` links).
-2. If the browser downloads the file, open it from Downloads and choose Dolphy. If your browser shows the file contents instead, return to this README and use the table's **Install .dolphyplugin** link with the download query; do not save the displayed source as a text file.
-3. Review the plugin name, author, version, description, and requested capabilities/permissions in Dolphy's preview.
-4. Tap **Install** inside Dolphy only if you trust the source and understand the permissions. Reopening the same plugin file can update an existing installation.
+1. On Android, tap **Download .dolphyplugin** beside the plugin you want.
+2. If the browser downloads the file, open it from the Downloads notification or the Downloads folder and choose Dolphy when Android asks which app should open it.
+3. If the browser displays the plugin contents as text instead of downloading it, do **not** save that page as a `.txt` file. Long-press the download link and choose **Download link** (Chrome) or use the browser's **Download** option from its menu. On desktop, right-click the link and choose **Save link as…**.
+4. Check that the saved filename ends in `.dolphyplugin` (not `.txt` or `.html`). Then open the downloaded file from your file manager and choose Dolphy.
+5. Review the plugin name, author, version, description, and requested capabilities/permissions in Dolphy's preview. Tap **Install** only if you trust the source and understand the permissions.
 
-No ZIP archive or manual extraction is needed for entries with a direct install link. Some plugins may require Shizuku, root access, specific Android features, or compatible external hardware.
+No ZIP archive or manual extraction is needed for entries with a direct download link. A browser cannot always be forced by a README link to download instead of previewing a file; use the browser's **Download link** action if it opens as text. Some plugins may require Shizuku, root access, specific Android features, or compatible external hardware.
 
 Not every catalog entry is necessarily compatible with every Android device or Dolphy version. Check the plugin's own documentation before installation.
 
