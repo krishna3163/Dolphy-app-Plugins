@@ -2,7 +2,7 @@ __id__ = "ble_radar_locator"
 __name__ = "BLE Radar Locator"
 __version__ = "3.0.4"
 __author__ = "Security Researcher"
-__description__ = "BLE-радар: RSSI + GPS-замеры + гироскоп, оценка положения цели на карте"
+__description__ = "BLE radar: RSSI + GPS sampling + gyroscope with target position estimation on map"
 __icon__ = "rounded:radar"
 __permissions__ = ["bluetooth", "files"]
 
@@ -14,12 +14,12 @@ import threading
 SECTORS = 24
 SECTOR_DEG = 15.0
 PAGES = ["radar", "map", "list", "logs"]
-ENVS = [("open", "Открыто", 2.0), ("room", "Помещение", 2.6), ("walls", "Стены", 3.3)]
+ENVS = [("open", "Open", 2.0), ("room", "Indoor", 2.6), ("walls", "Walls", 3.3)]
 RANGES = [10, 30, 60]
-SORTS = [("rssi", "Сигнал"), ("recent", "Свежие"), ("name", "Имя"), ("seen", "Частота")]
+SORTS = [("rssi", "Signal"), ("recent", "Recent"), ("name", "Name"), ("seen", "Count")]
 MIN_RSSIS = [-100, -90, -80, -70]
 
-# ───────── геометрия, фильтры и оценка положения по GPS-замерам ─────────
+# ───────── geometry, filters, and GPS-based position estimation ─────────
 
 M_LAT = 110574.0
 
@@ -33,7 +33,7 @@ def xy_to_ll(x, y, lat0, lon0):
 
 
 def _solve3(a, b):
-    """Решение 3x3 методом Гаусса. None, если матрица вырождена."""
+    """Solves 3x3 linear system via Gaussian elimination. Returns None if singular."""
     m = [list(a[0]) + [b[0]], list(a[1]) + [b[1]], list(a[2]) + [b[2]]]
     for c in range(3):
         p = max(range(c, 3), key=lambda r: abs(m[r][c]))
@@ -99,8 +99,8 @@ def _lm(pts, x, y, a, n, fit_a, iters=40):
 
 
 def fit_position(pts, a0, n):
-    """pts: [(x, y, rssi, вес)] в метрах. Модель RSSI = A - 10 n log10(d).
-    Возвращает dict(x, y, a, rms, radius, npts, spread, ok) или None."""
+    """pts: [(x, y, rssi, weight)] in meters. Model RSSI = A - 10 n log10(d).
+    Returns dict(x, y, a, rms, radius, npts, spread, ok) or None."""
     if len(pts) < 5:
         return None
     xs = [p[0] for p in pts]
@@ -149,7 +149,7 @@ def fit_position(pts, a0, n):
 
 
 def kalman_rssi(dev, z):
-    """Скаляр Калмана с отсевом выбросов: >14 дБ от оценки принимается только после двух подряд."""
+    """Scalar Kalman filter with outlier rejection: >14 dB jumps require two consecutive readings."""
     if "kx" not in dev:
         dev["kx"], dev["kp"], dev["kout"] = float(z), 12.0, 0
         return float(z)
@@ -184,7 +184,7 @@ var T0 = Date.now();
 var cv = document.getElementById('c');
 var ctx = cv.getContext('2d');
 var W = 360, H = 440, CX = 180, CY = 224, R = 136, DPR = 1;
-var DIRS = ['С','СВ','В','ЮВ','Ю','ЮЗ','З','СЗ'];
+var DIRS = ['N','NE','E','SE','S','SW','W','NW'];
 var TAU = Math.PI * 2;
 var HIT = [];
 window.__hit = function(x, y){
@@ -210,9 +210,9 @@ function colFor(r){
 }
 function ratio(d){ return Math.min(1, Math.sqrt(Math.max(d, 0) / D.range)); }
 function fmtD(d){
-  if (d < 1) return Math.round(d * 100) + ' см';
-  if (d < 10) return d.toFixed(1) + ' м';
-  return Math.round(d) + ' м';
+  if (d < 1) return Math.round(d * 100) + ' cm';
+  if (d < 10) return d.toFixed(1) + ' m';
+  return Math.round(d) + ' m';
 }
 function polar(deg, r){ var a = rad(deg); return [CX + Math.sin(a) * r, CY - Math.cos(a) * r]; }
 function rrect(x, y, w, h, r){
@@ -423,11 +423,11 @@ function drawChevron(){
 }
 function pad3(n){ n = Math.round(n) % 360; return (n < 10 ? '00' : (n < 100 ? '0' : '')) + n; }
 function drawHud(h){
-  var txt = D.compass ? (DIRS[Math.floor(((h + 22.5) % 360) / 45)] + '  ' + pad3(h) + '°') : 'компас выкл';
+  var txt = D.compass ? (DIRS[Math.floor(((h + 22.5) % 360) / 45)] + '  ' + pad3(h) + '°') : 'compass off';
   pill(txt, CX, H - 16, 12);
-  pill('до ' + (Math.round(D.range * 10) / 10) + ' м', 38, 16, 11);
+  pill('up to ' + (Math.round(D.range * 10) / 10) + ' m', 38, 16, 11);
   if (D.dev.length === 0) {
-    pill(D.scan ? 'Ищу устройства…' : 'Нажми «Старт»', CX, CY + R * 0.42, 13, 'rgba(120,220,255,0.35)');
+    pill(D.scan ? 'Scanning…' : 'Tap Start', CX, CY + R * 0.42, 13, 'rgba(120,220,255,0.35)');
   }
 }
 function drawCover(h){
@@ -552,10 +552,10 @@ function draw(){
     if (HAS_F) { ctx.filter = FILTERS[S.st]; ctx.drawImage(im, px, py, ts + 0.5, ts + 0.5); ctx.filter = 'none'; }
     else ctx.drawImage(im, px, py, ts + 0.5, ts + 0.5);
   }
-  // лёгкое затемнение, чтобы маркеры читались
+  // subtle dim so markers stay legible
   ctx.fillStyle = 'rgba(0,0,0,0.06)'; ctx.fillRect(0, 0, W, H);
   var p, k;
-  // кольца дальности устройств без оценки: направление неизвестно, но расстояние по RSSI есть
+  // range rings for devices without bearing: direction unknown, distance estimated from RSSI
   if (D.me) {
     p = proj(D.me[0], D.me[1]);
     ctx.lineWidth = 1; ctx.setLineDash([3, 5]);
@@ -567,7 +567,7 @@ function draw(){
     ctx.setLineDash([]);
     for (k = 0; k < D.rg.length; k++) {
       var rr1 = mpx(D.rg[k][0]), an = (-0.9 + k * 0.55);
-      label(D.rg[k][1] + ' · ' + D.rg[k][0] + ' м', p[0] + Math.cos(an) * rr1 - 4, p[1] + Math.sin(an) * rr1, false);
+      label(D.rg[k][1] + ' · ' + D.rg[k][0] + ' m', p[0] + Math.cos(an) * rr1 - 4, p[1] + Math.sin(an) * rr1, false);
     }
   }
   if (D.track.length > 1) {
@@ -581,7 +581,7 @@ function draw(){
     ctx.beginPath(); ctx.arc(p[0], p[1], 2 + 2.5 * a, 0, TAU);
     ctx.fillStyle = 'rgba(255,255,255,' + a + ')'; ctx.fill();
   }
-  // найденные устройства (оценка по замерам)
+  // located devices (estimated from samples)
   for (k = 0; k < D.dv.length; k++) {
     p = proj(D.dv[k][0], D.dv[k][1]);
     var r2 = Math.max(7, mpx(D.dv[k][2])), t = D.dv[k][4];
@@ -619,7 +619,7 @@ function draw(){
   while (mpx(m) < 50) m *= (String(m).charAt(0) === '2' ? 2.5 : 2);
   var bar = mpx(m); ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(10, H - 14); ctx.lineTo(10 + bar, H - 14); ctx.moveTo(10, H - 18); ctx.lineTo(10, H - 10); ctx.moveTo(10 + bar, H - 18); ctx.lineTo(10 + bar, H - 10); ctx.stroke();
-  ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.textAlign = 'left'; ctx.fillText(m + ' м', 14, H - 20);
+  ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.textAlign = 'left'; ctx.fillText(m + ' m', 14, H - 20);
   if (!D.me) {
     ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(16, H / 2 - 22, W - 32, 44, 22); else ctx.rect(16, H / 2 - 22, W - 32, 44); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.font = '13px sans-serif'; ctx.textAlign = 'center';
@@ -714,7 +714,7 @@ class BleRadarLocator(BasePlugin):
     PRUNE_AFTER_SEC = 30
     STALE_AFTER_SEC = 6
     WEBVIEW_HEIGHT = 440
-    REF_RSSI_1M = -59          # RSSI на 1 м при передатчике 0 dBm
+    REF_RSSI_1M = -59          # RSSI at 1 m for 0 dBm TX
     RSSI_ALPHA = 0.35
     HEADING_LPF = 0.35
     HEADING_REFRESH_DEG = 3.0
@@ -747,10 +747,10 @@ class BleRadarLocator(BasePlugin):
         self._min_rssi = -100
         self._env = "room"
         self._range = 30
-        self._zoom = 30.0       # дальность радара (м), ползунок 5..60
-        self._cov = [0] * SECTORS   # сколько пакетов поймано при взгляде телефона в каждый сектор
-        self._hoff = 0.0        # смещение: градусы компаса, принятые за «вперёд»
-        self._pick = None       # адрес точки, выбранной касанием на радаре
+        self._zoom = 30.0       # radar range (m), slider 5..60
+        self._cov = [0] * SECTORS   # packets seen per compass sector
+        self._hoff = 0.0        # heading offset treated as forward
+        self._pick = None       # MAC address tapped on radar
         self._tp_t = 0.0
         self._tp_h = None
         self._tp_view = None
@@ -773,8 +773,8 @@ class BleRadarLocator(BasePlugin):
         self._gps_on = False
         self._gps_err = ""
         self._loc = None            # {"lat","lon","acc","t","spd"}
-        self._org = None            # (lat0, lon0): начало локальной системы в метрах
-        self._track = []            # [(x, y)] мой путь
+        self._org = None            # (lat0, lon0): local meter-space origin
+        self._track = []            # [(x, y)] walked path
         self._decl = 0.0
         self._decl_t = 0.0
         self._gyro_id = None
@@ -784,10 +784,10 @@ class BleRadarLocator(BasePlugin):
         self._map_t = 0.0
         self._map_cache = ""
 
-    # ───────── жизненный цикл ─────────
+    # ───────── lifecycle ─────────
 
     def on_plugin_load(self):
-        # настройки читаем здесь: в __init__ self.api ещё None
+        # read settings here; self.api is None in __init__
         self._compass_enabled = bool(self._setting("compass_enabled", True))
         try:
             self._hoff = float(self._setting("heading_offset", 0.0)) % 360.0
@@ -807,13 +807,13 @@ class BleRadarLocator(BasePlugin):
         self._gyro_enabled = bool(self._setting("gyro_enabled", True))
         self.add_module(
             title="BLE Radar Locator",
-            description="Радар BLE-устройств и поиск по компасу",
+            description="BLE device radar and compass direction finder",
             icon="radar",
             screen="main",
             section="PLUGINS",
         )
         self._ready = True
-        self._log("ok", "BLE Radar Locator v3.0.4 загружен")
+        self._log("ok", "BLE Radar Locator v3.0.4 loaded")
 
     def on_plugin_disable(self):
         self._shutdown()
@@ -837,7 +837,7 @@ class BleRadarLocator(BasePlugin):
         except Exception:
             return default
 
-    # ───────── логи ─────────
+    # ───────── logs ─────────
 
     def _log(self, level, msg):
         try:
@@ -852,18 +852,18 @@ class BleRadarLocator(BasePlugin):
         with self._log_lock:
             items = list(self._logs)
         if not items:
-            return "(логи пусты)"
+            return "(no logs)"
         return "\n".join("[{}] {}: {}".format(t, l.upper(), m) for l, t, m in items)
 
     def _clear_logs(self):
         with self._log_lock:
             self._logs = []
-        self._log("info", "Логи очищены")
+        self._log("info", "Logs cleared")
 
     def _copy_logs(self):
         try:
             ok = self.api.getAndroid().clipboardSet(self._format_logs())
-            self.toast("Логи скопированы" if ok else "Не удалось скопировать")
+            self.toast("Logs copied" if ok else "Failed to copy")
         except Exception as e:
             self._log("err", "copy: " + str(e))
 
@@ -874,7 +874,7 @@ class BleRadarLocator(BasePlugin):
                 f.write(text)
             return path
         except Exception as e:
-            self._log("warn", "Download недоступен: " + str(e)[:100])
+            self._log("warn", "Download unavailable: " + str(e)[:100])
         try:
             android = self.api.getAndroid()
             if android.filesWrite(filename, text):
@@ -885,12 +885,12 @@ class BleRadarLocator(BasePlugin):
 
     def _export_logs(self):
         path = self._write_file(self.FILE_LOG, self._format_logs())
-        self.toast("Сохранено: " + path if path else "Ошибка экспорта")
+        self.toast("Saved: " + path if path else "Export error")
 
     def _export_csv(self):
         devices = self._sorted_devices()
         if not devices:
-            self.toast("Список пуст")
+            self.toast("List is empty")
             return
         now = time.time()
         lines = ["address,name,rssi_smooth,rssi_last,distance_m,bearing_deg,seen,last_seen_ago_s"]
@@ -901,9 +901,9 @@ class BleRadarLocator(BasePlugin):
                 d["address"], name, d["rssi_smooth"], d["rssi"], self._distance(d),
                 "" if brg is None else int(round(brg)), d["seen"], int(now - d["last_seen"])))
         path = self._write_file(self.FILE_CSV, "\n".join(lines))
-        self.toast("CSV: " + path if path else "Ошибка записи CSV")
+        self.toast("CSV: " + path if path else "CSV write error")
 
-    # ───────── обновление UI ─────────
+    # ───────── UI refresh ─────────
 
     def _refresh(self, force=False):
         if not self._ready:
@@ -945,7 +945,7 @@ class BleRadarLocator(BasePlugin):
                 self._refresh(True)
         return handler
 
-    # ───────── действия ─────────
+    # ───────── actions ─────────
 
     def _set_page(self, idx):
         try:
@@ -965,7 +965,7 @@ class BleRadarLocator(BasePlugin):
             self._env = value
             self.set_setting("env", value)
 
-    # ───────── выбор точки касанием ─────────
+    # ───────── tap-to-pick target ─────────
 
     def _pick_dialog(self, ui):
         if not self._pick:
@@ -976,13 +976,13 @@ class BleRadarLocator(BasePlugin):
                 dev = d
                 break
         if dev is not None:
-            info = "{}\n{}\n~{} · {:.0f} dBm".format(dev.get("name") or "Без имени", dev["address"],
+            info = "{}\n{}\n~{} · {:.0f} dBm".format(dev.get("name") or "Unnamed", dev["address"],
                                                     self._dist_text(self._distance(dev)), dev["rssi_smooth"])
         else:
             info = str(self._pick)
-        return ui.alert_dialog(True, "Это та точка?",
-                               info + "\n\nВыбранная точка подсвечена на радаре голубым кольцом. Скопировать MAC-адрес?",
-                               confirm_text="Копировать", dismiss_text="Отмена",
+        return ui.alert_dialog(True, "Select this target?",
+                               info + "\n\nThe selected device is highlighted on the radar. Copy MAC address?",
+                               confirm_text="Copy", dismiss_text="Cancel",
                                on_confirm=self._cb(self._copy_pick), on_dismiss=self._cb(self._clear_pick))
 
     def _copy_pick(self):
@@ -992,7 +992,7 @@ class BleRadarLocator(BasePlugin):
             return
         try:
             ok = self.api.getAndroid().clipboardSet(str(addr))
-            self.toast("MAC скопирован" if ok else "Не удалось скопировать")
+            self.toast("MAC copied" if ok else "Failed to copy")
         except Exception as e:
             self._log("err", "copy: " + str(e)[:120])
 
@@ -1115,21 +1115,21 @@ class BleRadarLocator(BasePlugin):
             for d in self._devices.values():
                 d["sect"] = [None] * SECTORS
                 d["samp"] = [[] for _ in range(SECTORS)]
-        self.toast("Оборот начат заново")
+        self.toast("Sweep restarted")
 
     def _set_forward(self):
         if not (self._compass_enabled and self._heading_valid):
-            self.toast("Включи компас и дождись показаний")
+            self.toast("Enable compass and wait for readings")
             return
         self._hoff = float(self._heading) % 360.0
         self.set_setting("heading_offset", self._hoff)
-        with self._lock:  # старые сектора были в другой системе координат
+        with self._lock:  # clear sectors from old reference frame
             for d in self._devices.values():
                 d["sect"] = [None] * SECTORS
                 d["samp"] = [[] for _ in range(SECTORS)]
         self._cov = [0] * SECTORS
-        self._log("info", "«Вперёд» = {:.0f}° компаса".format(self._hoff))
-        self.toast("Текущее направление телефона принято за «вперёд»")
+        self._log("info", "Forward = {:.0f}° compass".format(self._hoff))
+        self.toast("Current phone direction set as forward")
 
     def _reset_forward(self):
         self._hoff = 0.0
@@ -1139,7 +1139,7 @@ class BleRadarLocator(BasePlugin):
                 d["sect"] = [None] * SECTORS
                 d["samp"] = [[] for _ in range(SECTORS)]
         self._cov = [0] * SECTORS
-        self._log("info", "«Вперёд» сброшено: север сверху по компасу")
+        self._log("info", "Forward reset: north is up")
 
     def _set_compass(self, checked):
         self._compass_enabled = bool(checked)
@@ -1151,12 +1151,12 @@ class BleRadarLocator(BasePlugin):
         else:
             self._stop_compass()
             self._heading_valid = False
-        self._log("info", "Компас " + ("включён" if self._compass_enabled else "выключен"))
+        self._log("info", "Compass " + ("enabled" if self._compass_enabled else "disabled"))
 
     def _set_target(self, address):
         self._target = address
         self._page = "radar"
-        self._log("info", "Цель: " + str(address))
+        self._log("info", "Target: " + str(address))
 
     def _clear_target(self):
         self._target = None
@@ -1166,12 +1166,12 @@ class BleRadarLocator(BasePlugin):
             self._devices = {}
             self._target = None
         self._unique = 0
-        self._log("info", "Список очищен")
+        self._log("info", "List cleared")
 
-    # ───────── компас ─────────
+    # ───────── compass ─────────
 
     def _make_listener(self, fn):
-        """Kotlin ожидает (String) -> Unit. Пробуем dynamic_proxy, иначе отдаём callable."""
+        """Kotlin expects (String) -> Unit. Try dynamic_proxy, else pass callable."""
         try:
             from java import dynamic_proxy, jclass
             Function1 = jclass("kotlin.jvm.functions.Function1")
@@ -1202,22 +1202,22 @@ class BleRadarLocator(BasePlugin):
             return
         if self._compass_attempts >= 3:
             self._compass_failed = True
-            self._log("warn", "Компас отключён после 3 попыток")
+            self._log("warn", "Compass disabled after 3 attempts")
             return
         self._compass_attempts += 1
         try:
             android = self.api.getAndroid()
             listener = self._make_listener(self._on_sensor)
-            sid = android.sensorStart(11, listener)   # TYPE_ROTATION_VECTOR, id — строка
+            sid = android.sensorStart(11, listener)   # TYPE_ROTATION_VECTOR, id is string
             if sid:
                 self._compass_id = str(sid)
                 self._compass_listener = listener
-                self._log("ok", "Компас запущен (" + self._compass_id + ")")
+                self._log("ok", "Compass started (" + self._compass_id + ")")
             else:
                 self._compass_failed = True
-                self._log("warn", "Нет датчика вектора вращения")
+                self._log("warn", "Rotation vector sensor unavailable")
         except Exception as e:
-            self._log("warn", "Компас: " + str(e)[:160])
+            self._log("warn", "Compass: " + str(e)[:160])
 
     def _stop_compass(self):
         sid = self._compass_id
@@ -1232,7 +1232,7 @@ class BleRadarLocator(BasePlugin):
 
     @staticmethod
     def _azimuth(x, y, z, w):
-        """Азимут из кватерниона. Лежит плашмя — верхний край, стоит — задняя камера."""
+        """Azimuth from quaternion. Flat: top edge; upright: rear camera."""
         r01 = 2.0 * (x * y - w * z)
         r11 = 1.0 - 2.0 * (x * x + z * z)
         r02 = 2.0 * (x * z + w * y)
@@ -1260,7 +1260,7 @@ class BleRadarLocator(BasePlugin):
                 self._heading_valid = True
             else:
                 diff = (az - self._heading + 540.0) % 360.0 - 180.0
-                # при быстром повороте (по гироскопу) сглаживание ослабляем: меньше лага
+                # reduce smoothing during fast turns to lower lag
                 alpha = min(0.85, self.HEADING_LPF + 0.30 * self._gyro_rate) if self._gyro_id else self.HEADING_LPF
                 self._heading = (self._heading + alpha * diff) % 360.0
             if self._compass_enabled and self._page == "radar":
@@ -1270,7 +1270,7 @@ class BleRadarLocator(BasePlugin):
         except Exception:
             pass
 
-    # ───────── гироскоп ─────────
+    # ───────── gyroscope ─────────
 
     def _start_gyro(self):
         if not self._gyro_enabled or self._gyro_id is not None:
@@ -1281,11 +1281,11 @@ class BleRadarLocator(BasePlugin):
             if sid:
                 self._gyro_id = str(sid)
                 self._gyro_listener = listener
-                self._log("ok", "Гироскоп запущен")
+                self._log("ok", "Gyroscope started")
             else:
-                self._log("warn", "Нет гироскопа")
+                self._log("warn", "No gyroscope available")
         except Exception as e:
-            self._log("warn", "Гироскоп: " + str(e)[:120])
+            self._log("warn", "Gyroscope: " + str(e)[:120])
 
     def _stop_gyro(self):
         sid = self._gyro_id
@@ -1306,7 +1306,7 @@ class BleRadarLocator(BasePlugin):
             if len(v) < 3:
                 return
             r = math.sqrt(float(v[0]) ** 2 + float(v[1]) ** 2 + float(v[2]) ** 2)
-            self._gyro_rate = 0.7 * self._gyro_rate + 0.3 * r      # рад/с, сглаженно
+            self._gyro_rate = 0.7 * self._gyro_rate + 0.3 * r      # rad/s, smoothed
         except Exception:
             pass
 
@@ -1358,9 +1358,9 @@ class BleRadarLocator(BasePlugin):
                         self._on_location(last)
                 except Exception:
                     pass
-                self._log("ok", "GPS запущен")
+                self._log("ok", "GPS started")
             else:
-                self.toast("GPS недоступен: выдай Dolphy доступ к геолокации")
+                self.toast("GPS unavailable: grant location permission to Dolphy")
         except Exception as e:
             self._gps_err = type(e).__name__ + ": " + str(e)[:100]
             self._log("err", "GPS: " + self._gps_err)
@@ -1381,7 +1381,7 @@ class BleRadarLocator(BasePlugin):
         acc = float(loc.getAccuracy()) if loc.hasAccuracy() else 30.0
         now = time.time()
         old = self._loc
-        # более точный старый фикс не заменяем грубым сетевым за последние 4 с
+        # do not overwrite an accurate fix with a coarse network fix within 4s
         if old is not None and now - old["t"] < 4.0 and acc > old["acc"] * 2.0 and acc > 25.0:
             return
         self._loc = {"lat": lat, "lon": lon, "acc": acc, "t": now,
@@ -1421,7 +1421,7 @@ class BleRadarLocator(BasePlugin):
         return 2.6
 
     def _estimate(self, dev, ttl=3.0):
-        """Положение устройства по замерам RSSI вдоль моего пути (с кешем)."""
+        """Estimated device position from RSSI samples along walked path (cached)."""
         pts = dev.get("pts") or []
         if len(pts) < 5:
             return None
@@ -1440,7 +1440,7 @@ class BleRadarLocator(BasePlugin):
         return res
 
     def _est_rel(self, dev):
-        """Оценка цели относительно меня: (дистанция м, пеленг в системе компаса, оценка) или None."""
+        """Target estimate relative to user: (dist m, compass bearing, est) or None."""
         est = self._estimate(dev)
         me = self._me_xy()
         if est is None or not est["ok"] or me is None:
@@ -1456,7 +1456,7 @@ class BleRadarLocator(BasePlugin):
             return (self._heading - self._hoff) % 360.0
         return None
 
-    # ───────── RSSI → дистанция и пеленг ─────────
+    # ───────── RSSI → distance and bearing ─────────
 
     def _distance(self, dev):
         n = 2.6
@@ -1472,16 +1472,16 @@ class BleRadarLocator(BasePlugin):
     @staticmethod
     def _dist_text(d):
         if d < 1:
-            return "{:d} см".format(int(round(d * 100)))
+            return "{:d} cm".format(int(round(d * 100)))
         if d < 10:
-            return "{:.1f} м".format(d)
+            return "{:.1f} m".format(d)
         if d < 60:
-            return "{:d} м".format(int(round(d)))
-        return ">60 м"
+            return "{:d} m".format(int(round(d)))
+        return ">60 m"
 
     @staticmethod
     def _bearing_peak(dev):
-        """Оценка направления по сектору с максимальным сигналом. (азимут, уверенность)."""
+        """Bearing estimate from strongest signal sector: (azimuth, confidence)."""
         sect = dev.get("sect") or []
         vals = [(i, v) for i, v in enumerate(sect) if v is not None]
         if len(vals) < 4:
@@ -1502,7 +1502,7 @@ class BleRadarLocator(BasePlugin):
 
     @staticmethod
     def _bearing(dev):
-        """Пеленг: подгонка косинусоиды v(t)=a+b*cos t+c*sin t по медианам секторов (МНК). (азимут, уверенность)."""
+        """Bearing: least-squares cosine fit v(t)=a+b*cos t+c*sin t over sector medians."""
         sect = dev.get("sect") or []
         samp = dev.get("samp") or []
         pts = []
@@ -1515,7 +1515,7 @@ class BleRadarLocator(BasePlugin):
         vs = [p[1] for p in pts]
         if max(vs) - min(vs) < 4.0:
             return None, 0.0
-        # нормальные уравнения 3x3 с весами
+        # weighted 3x3 normal equations
         m = [[0.0] * 4 for _ in range(3)]
         for t, v, w in pts:
             row = (1.0, math.cos(t), math.sin(t))
@@ -1562,9 +1562,9 @@ class BleRadarLocator(BasePlugin):
 
     @staticmethod
     def _dir_name(h):
-        return ["С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ"][int(((h + 22.5) % 360.0) // 45.0)]
+        return ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][int(((h + 22.5) % 360.0) // 45.0)]
 
-    # ───────── списки устройств ─────────
+    # ───────── device lists ─────────
 
     def _snapshot(self):
         with self._lock:
@@ -1588,7 +1588,7 @@ class BleRadarLocator(BasePlugin):
         with self._lock:
             return self._devices.get(self._target)
 
-    # ───────── BLE-скан ─────────
+    # ───────── BLE scan ─────────
 
     def _start_scan(self):
         if self._scanning:
@@ -1605,11 +1605,11 @@ class BleRadarLocator(BasePlugin):
             self._scanning = bool(ok)
             self._log("ok" if ok else "err", "bleStartScan → " + str(ok))
             if not ok:
-                self.toast("Не удалось запустить скан")
+                self.toast("Failed to start scan")
         except Exception as e:
             self._scanning = False
             self._log("err", "start_scan: " + str(e)[:200])
-            self.toast("Ошибка: " + str(e)[:80])
+            self.toast("Error: " + str(e)[:80])
 
     def _stop_scan_internal(self):
         try:
@@ -1620,7 +1620,7 @@ class BleRadarLocator(BasePlugin):
 
     def _stop_scan(self):
         self._stop_scan_internal()
-        self._log("info", "Скан остановлен")
+        self._log("info", "Scan stopped")
 
     def _toggle_scan(self):
         if self._scanning:
@@ -1649,7 +1649,7 @@ class BleRadarLocator(BasePlugin):
                     items = [data]
             heading = self._heading_now()
             sector = int(heading // SECTOR_DEG) % SECTORS if heading is not None else None
-            # при быстром повороте (гироскоп) RSSI «размазан» по направлениям: в сектора не пишем
+            # skip sector updates during fast turns when RSSI readings smear
             if self._gyro_id and self._gyro_rate > 1.6:
                 sector = None
             if sector is not None:
@@ -1667,7 +1667,7 @@ class BleRadarLocator(BasePlugin):
                         rssi = int(dev.get("rssi", -100))
                     except (ValueError, TypeError):
                         rssi = -100
-                    if rssi >= -10 or rssi <= -127:  # 0 / 127 = датчик не дал значения, иначе будет «0 см»
+                    if rssi >= -10 or rssi <= -127:  # 0 / 127 = invalid RSSI sentinel
                         continue
                     name = str(dev.get("name") or dev.get("deviceName") or dev.get("localName") or "")
                     tx = dev.get("txPower")
@@ -1722,12 +1722,12 @@ class BleRadarLocator(BasePlugin):
                 self._devices = {a: d for a, d in self._devices.items()
                                  if d["last_seen"] > cutoff or a == self._target}
             if new:
-                self._log("ok", "+{} новых (пакет {}, всего {})".format(new, self._batches, self._unique))
+                self._log("ok", "+{} new (batch {}, total {})".format(new, self._batches, self._unique))
             self._refresh(False)
         except Exception as e:
             self._log("err", "batch: " + str(e)[:200])
 
-    # ───────── HTML радара ─────────
+    # ───────── radar HTML ─────────
 
     def _radar_payload(self):
         heading = self._heading_now()
@@ -1779,7 +1779,7 @@ class BleRadarLocator(BasePlugin):
         org = self._org
         me = self._me_xy(max_age=15.0, max_acc=60.0)
         data = {"me": None, "hd": None, "s": [], "track": [], "est": None, "dv": [], "rg": [], "note": "",
-                "msg": "Жду GPS… выйди на открытое место" if self._gps_enabled else "GPS выключен в настройках"}
+                "msg": "Waiting for GPS… move outdoors" if self._gps_enabled else "GPS disabled in settings"}
         if org is None:
             return data
         loc = self._loc
@@ -1798,7 +1798,7 @@ class BleRadarLocator(BasePlugin):
             if est is not None and est["ok"]:
                 la, lo = xy_to_ll(est["x"], est["y"], org[0], org[1])
                 data["est"] = [round(la, 6), round(lo, 6), round(est["radius"], 1)]
-        # все устройства: с оценкой по замерам - маркер, без неё - кольцо дальности по RSSI
+        # located devices get markers; others get RSSI range rings
         devs = sorted(self._snapshot(), key=lambda d: d["rssi_smooth"], reverse=True)[:30]
         tgt_addr = tgt["address"] if tgt is not None else None
         heavy = sorted([d for d in devs if len(d.get("pts") or []) >= 8], key=lambda d: -len(d["pts"]))[:4]
@@ -1817,7 +1817,7 @@ class BleRadarLocator(BasePlugin):
         rings.sort(key=lambda r: r[0])
         data["rg"] = rings
         if not data["dv"]:
-            data["note"] = "Кольца — расстояние по сигналу. Выбери цель и обойди её: появится точка на карте" if rings else                 "Запусти сканирование на вкладке «Радар»"
+            data["note"] = "Rings show RSSI distance. Pick a target and walk around it to pin it" if rings else                 "Start scanning on the Radar tab"
         return data
 
     def _build_map_html(self):
@@ -1826,7 +1826,7 @@ class BleRadarLocator(BasePlugin):
         return RADAR_HTML_HEAD + MAP_JS.replace("__DATA__", text) + RADAR_HTML_TAIL
 
     def _push_map(self):
-        # обновляем данные карты без перезагрузки страницы: масштаб и сдвиг пользователя сохраняются
+        # push map updates without reloading so zoom/pan state stays intact
         v = self._tp_view
         try:
             ok = v is not None and v.isAttachedToWindow() and v.isShown()
@@ -1861,7 +1861,7 @@ class BleRadarLocator(BasePlugin):
         tgt = self._target_dev()
         est = self._estimate(tgt) if tgt is not None else None
         if est is None or not est["ok"] or self._org is None:
-            self.toast("Оценки положения пока нет")
+            self.toast("No position estimate yet")
             return
         la, lo = xy_to_ll(est["x"], est["y"], self._org[0], self._org[1])
         try:
@@ -1873,18 +1873,18 @@ class BleRadarLocator(BasePlugin):
             self.api.getActivity().startActivity(it)
         except Exception as e:
             self._log("err", "maps: " + str(e)[:120])
-            self.toast("Не удалось открыть карты")
+            self.toast("Failed to open maps")
 
     def _copy_coords(self):
         tgt = self._target_dev()
         est = self._estimate(tgt) if tgt is not None else None
         if est is None or not est["ok"] or self._org is None:
-            self.toast("Оценки положения пока нет")
+            self.toast("No position estimate yet")
             return
         la, lo = xy_to_ll(est["x"], est["y"], self._org[0], self._org[1])
         try:
             ok = self.api.getAndroid().clipboardSet("{:.6f}, {:.6f}".format(la, lo))
-            self.toast("Координаты скопированы" if ok else "Не удалось скопировать")
+            self.toast("Coordinates copied" if ok else "Failed to copy")
         except Exception as e:
             self._log("err", "copy: " + str(e)[:120])
 
@@ -1894,7 +1894,7 @@ class BleRadarLocator(BasePlugin):
                 d["pts"], d["buf"], d["lp"], d["est_c"] = [], [], None, None
         self._track = []
         self._map_cache = ""
-        self.toast("Точки замеров сброшены")
+        self.toast("Sample points reset")
 
     def _set_gps(self, checked):
         self._gps_enabled = bool(checked)
@@ -1914,13 +1914,13 @@ class BleRadarLocator(BasePlugin):
 
     def _gps_line(self):
         if not self._gps_enabled:
-            return "GPS выключен"
+            return "GPS off"
         loc = self._loc
         if loc is None:
-            return "GPS: ожидание фикса…" + ((" (" + self._gps_err + ")") if self._gps_err else "")
+            return "GPS: waiting for fix…" + ((" (" + self._gps_err + ")") if self._gps_err else "")
         age = time.time() - loc["t"]
-        return "GPS · точность ±{:.0f} м · {} · замеров: {}".format(
-            loc["acc"], "обновлён {:.0f} с назад".format(age) if age > 3 else "онлайн",
+        return "GPS · ±{:.0f} m · {} · samples: {}".format(
+            loc["acc"], "updated {:.0f}s ago".format(age) if age > 3 else "live",
             sum(len(d.get("pts") or []) for d in self._target_list()))
 
     def _target_list(self):
@@ -1931,16 +1931,16 @@ class BleRadarLocator(BasePlugin):
         est = self._estimate(tgt)
         n = len(tgt.get("pts") or [])
         if self._me_xy() is None:
-            return "Для оценки по карте нужен GPS (точность лучше 20 м).", "muted"
+            return "Map estimation requires GPS accuracy better than 20 m.", "muted"
         if est is None:
-            return "Собираю замеры вдоль пути: {}/6. Ходи вокруг цели, не стой на месте.".format(n), "warning"
+            return "Collecting samples along path: {}/6. Walk around the target.".format(n), "warning"
         if not est["ok"]:
-            why = "двигайся шире (сейчас {:.0f} м)".format(est["spread"]) if est["spread"] < 5.0 else \
-                "обойди цель по дуге или зигзагом, а не по прямой"
-            return "Оценка пока неуверенная (±{:.0f} м, замеров {}): {}.".format(est["radius"], n, why), "warning"
+            why = "spread out more (currently {:.0f} m)".format(est["spread"]) if est["spread"] < 5.0 else \
+                "walk an arc or zigzag around the target instead of a straight line"
+            return "Estimate uncertain (±{:.0f} m, {} samples): {}.".format(est["radius"], n, why), "warning"
         rel = self._est_rel(tgt)
         d = rel[0] if rel else 0.0
-        return "По карте: цель в ~{:.0f} м, ±{:.0f} м (замеров {}, невязка {:.1f} дБ)".format(
+        return "Map estimate: ~{:.0f} m away, ±{:.0f} m ({} samples, residual {:.1f} dB)".format(
             d, est["radius"], n, est["rms"]), "success"
 
     def _map_page(self, ui):
@@ -1951,25 +1951,22 @@ class BleRadarLocator(BasePlugin):
                                     padding=2))
         except Exception as e:
             self._log("err", "map: " + str(e)[:200])
-            children.append(ui.card([ui.text("Карта недоступна: " + str(e)[:160], "bodyMedium", color="error")]))
+            children.append(ui.card([ui.text("Map unavailable: " + str(e)[:160], "bodyMedium", color="error")]))
         children.append(ui.text(self._gps_line(), "bodySmall", color="muted"))
         tgt = self._target_dev()
         if tgt is None:
-            children.append(ui.card([ui.text("Выбери цель", "titleMedium"),
-                                     ui.text("Открой «Устройства», нажми на устройство, затем ходи вокруг него — "
-                                             "каждый замер RSSI привязывается к точке GPS, и положение уточняется.",
+            children.append(ui.card([ui.text("Select a target", "titleMedium"),
+                                     ui.text("Open Devices, tap a device, then walk around it — each RSSI sample pins to GPS to refine its location.",
                                              "bodyMedium", color="muted")], padding=16))
         else:
             txt, col = self._est_text(tgt)
             children.append(ui.card([
                 ui.row([ui.icon("my_location", 22, "warning"), ui.text(tgt.get("name") or tgt["address"], "titleMedium")], spacing=10),
                 ui.text(txt, "bodyMedium", color=col),
-                ui.row([ui.button("Открыть в картах", self._cb(self._open_maps), style="filled"),
-                        ui.button("Копировать", self._cb(self._copy_coords), style="tonal")], spacing=8),
-                ui.button("Сбросить замеры и путь", self._cb(self._reset_points), style="text", fill_max_width=True),
-                ui.text("● — замеры (цвет = сила сигнала) · золотой круг — оценка цели и её погрешность · "
-                        "синяя точка — ты, конус — куда смотрит телефон. Чем шире и разнообразнее путь вокруг цели, "
-                        "тем точнее.", "bodySmall", color="muted"),
+                ui.row([ui.button("Open in Maps", self._cb(self._open_maps), style="filled"),
+                        ui.button("Copy", self._cb(self._copy_coords), style="tonal")], spacing=8),
+                ui.button("Reset samples and path", self._cb(self._reset_points), style="text", fill_max_width=True),
+                ui.text("● — samples (color = RSSI) · gold circle — estimated target & error radius · blue dot — you, cone — heading. Wider paths improve accuracy.", "bodySmall", color="muted"),
             ], padding=16))
         return children
 
@@ -2000,42 +1997,42 @@ class BleRadarLocator(BasePlugin):
     # ───────── UI ─────────
 
     def _stat(self, ui, value, label):
-        # column в Dolphy всегда fillMaxWidth и в row съедает всю ширину -> используем row без растяжения
+        # use row without stretch to avoid column eating full width
         return ui.row([ui.text(value, "titleLarge"), ui.text(label, "labelSmall", color="muted")],
                       spacing=6, fill_max_width=False)
 
     def _compass_line(self):
         if not self._compass_enabled:
-            return "Компас выключен · направление не определяется"
+            return "Compass off · bearing unavailable"
         if self._compass_failed:
-            return "Компас недоступен на этом устройстве"
+            return "Compass unavailable on this device"
         if self._heading_valid:
             h = (self._heading - self._hoff) % 360.0
             n = sum(1 for c in self._cov if c >= 2)
             tip = ""
             if self._scanning and n < 22:
-                tip = " · крутись по часовой медленно: {}%".format(int(round(n * 100.0 / SECTORS)))
-            return "Компас · {:03d}° {}{}{}".format(int(round(h)) % 360, self._dir_name(h),
-                                                    " · «вперёд» задан" if abs(self._hoff) > 0.5 else "", tip)
-        return "Компас · ожидание датчика…"
+                tip = " · turn slowly clockwise: {}%".format(int(round(n * 100.0 / SECTORS)))
+            return "Compass · {:03d}° {}{}{}".format(int(round(h)) % 360, self._dir_name(h),
+                                                    " · forward set" if abs(self._hoff) > 0.5 else "", tip)
+        return "Compass · waiting for sensor…"
 
     def _hero_card(self, ui):
         devs = self._snapshot()
         nearest = "—"
         if devs:
             nearest = self._dist_text(min(self._distance(d) for d in devs))
-        status = "Сканирование идёт" if self._scanning else "Скан остановлен"
+        status = "Scanning" if self._scanning else "Scan stopped"
         return ui.card([
             ui.row([
                 ui.icon("radar", 22, "success" if self._scanning else "muted"),
                 ui.text(status, "titleMedium", color="success" if self._scanning else "muted"),
             ], spacing=10),
             ui.row([
-                self._stat(ui, str(len(devs)), "устройств"),
-                self._stat(ui, nearest, "ближайшее"),
-                self._stat(ui, str(self._batches), "пакетов"),
+                self._stat(ui, str(len(devs)), "devices"),
+                self._stat(ui, nearest, "nearest"),
+                self._stat(ui, str(self._batches), "batches"),
             ], spacing=16),
-            ui.button("Остановить" if self._scanning else "Запустить сканирование",
+            ui.button("Stop" if self._scanning else "Start scan",
                       self._cb(self._toggle_scan),
                       style="tonal" if self._scanning else "filled", fill_max_width=True),
         ], padding=16)
@@ -2046,9 +2043,9 @@ class BleRadarLocator(BasePlugin):
             return None
         if tgt is None:
             return ui.card([
-                ui.text("Цель потеряна", "titleMedium", color="warning"),
+                ui.text("Target lost", "titleMedium", color="warning"),
                 ui.text(str(self._target), "bodySmall", color="muted"),
-                ui.button("Сбросить цель", self._cb(self._clear_target), style="tonal", fill_max_width=True),
+                ui.button("Clear target", self._cb(self._clear_target), style="tonal", fill_max_width=True),
             ], padding=16)
         dist = self._distance(tgt)
         brg, conf = self._bearing(tgt)
@@ -2058,27 +2055,27 @@ class BleRadarLocator(BasePlugin):
             dist, brg = rel[0], rel[1]
             conf = max(0.0, min(1.0, 1.0 - rel[2]["radius"] / 25.0))
         if heading is None:
-            hint = "Включи компас, чтобы искать по направлению."
+            hint = "Enable compass to search by direction."
             hint_color = "muted"
         elif brg is None:
             got = len([v for v in tgt["sect"] if v is not None])
             if got >= 12:
-                hint = "Сигнал почти не меняется при повороте — направление определить не удаётся. Подойди ближе или отойди от стен."
+                hint = "Signal barely varies while turning — move closer or away from walls."
             else:
-                hint = "Медленно повернись на месте с телефоном в руке — собираю пеленг ({}/{} секторов).".format(got, SECTORS)
+                hint = "Turn slowly in place — collecting bearing ({}/{} sectors).".format(got, SECTORS)
             hint_color = "warning"
         else:
             delta = (brg - heading + 540.0) % 360.0 - 180.0
             if abs(delta) < 12:
-                hint, hint_color = "Цель прямо по курсу — иди вперёд.", "success"
+                hint, hint_color = "Target straight ahead — walk forward.", "success"
             else:
-                side = "справа" if delta > 0 else "слева"
-                hint = "Цель {} на {}° · направление {:03d}° {}".format(
+                side = "right" if delta > 0 else "left"
+                hint = "Target {} by {}° · bearing {:03d}° {}".format(
                     side, int(round(abs(delta))), int(round(brg)), self._dir_name(brg))
                 hint_color = "primary"
-            hint += "  (точность {}%)".format(int(round(conf * 100)))
+            hint += "  (confidence {}%)".format(int(round(conf * 100)))
             if conf < 0.4:
-                hint += "\nТочность низкая: покрутись медленнее и дольше (20–30 с), телефон держи у груди."
+                hint += "\nLow confidence: turn slower for 20–30s holding the phone near chest level."
         return ui.card([
             ui.row([ui.icon("my_location", 22, "warning"),
                     ui.text(tgt.get("name") or tgt["address"], "titleMedium")], spacing=10),
@@ -2087,32 +2084,31 @@ class BleRadarLocator(BasePlugin):
             ui.text(hint, "bodyMedium", color=hint_color),
             ui.text(self._est_text(tgt)[0], "bodySmall", color=self._est_text(tgt)[1]),
             ui.linear_progress(min(1.0, len([v for v in tgt["sect"] if v is not None]) / float(SECTORS))),
-            ui.text("Оборот выполнен на {}%. Если стрелка плывёт, покачай телефон «восьмёркой» — это калибрует компас."
+            ui.text("Sweep {}% complete. Move phone in a figure-8 if the needle drifts."
                     .format(int(round(len([v for v in tgt["sect"] if v is not None]) * 100.0 / SECTORS))), "bodySmall", color="muted"),
-            ui.button("Сбросить цель", self._cb(self._clear_target), style="tonal", fill_max_width=True),
+            ui.button("Clear target", self._cb(self._clear_target), style="tonal", fill_max_width=True),
         ], padding=16)
 
     def _settings_card(self, ui):
         return ui.card([
             ui.switch(checked=self._compass_enabled, on_change=self._cbv(self._set_compass),
-                      title="Компас", subtitle="Вращает радар и собирает пеленг"),
+                      title="Compass", subtitle="Rotates radar and collects bearing"),
             ui.switch(checked=self._gps_enabled, on_change=self._cbv(self._set_gps),
-                      title="GPS и карта", subtitle="Замеры привязываются к твоему пути, цель ищется по карте"),
+                      title="GPS & Map", subtitle="Pins RSSI samples along your path"),
             ui.switch(checked=self._gyro_enabled, on_change=self._cbv(self._set_gyro),
-                      title="Гироскоп", subtitle="Отсекает размытые замеры при повороте, ускоряет компас"),
-            ui.button("Считать направление телефона «вперёд»", self._cb(self._set_forward),
+                      title="Gyroscope", subtitle="Rejects smeared samples while turning"),
+            ui.button("Set current direction as forward", self._cb(self._set_forward),
                       style="tonal", fill_max_width=True),
-            ui.button("Сбросить «вперёд» (север по компасу)", self._cb(self._reset_forward),
+            ui.button("Reset forward (north up)", self._cb(self._reset_forward),
                       style="text", fill_max_width=True) if abs(self._hoff) > 0.5 else ui.empty(),
-            ui.button("Начать оборот заново (сбросить сектора)", self._cb(self._reset_cov),
+            ui.button("Restart sweep (clear sectors)", self._cb(self._reset_cov),
                       style="text", fill_max_width=True),
-            ui.text("Среда (влияет на дистанцию)", "labelMedium", color="muted"),
+            ui.text("Environment (affects distance)", "labelMedium", color="muted"),
             ui.button_group([(k, l) for k, l, _ in ENVS], self._env, self._cbv(self._set_env)),
-            ui.text("Дальность радара", "labelMedium", color="muted"),
+            ui.text("Radar range", "labelMedium", color="muted"),
             ui.slider(self._range, self._cbv(self._set_range), minimum=5, maximum=60,
-                      title="{} м".format(self._range), steps=54),
-            ui.text("○ — направление ещё неизвестно · ● — пеленг определён. "
-                    "Дистанция по RSSI приблизительна: ±50% и хуже рядом со стенами и людьми.",
+                      title="{} m".format(self._range), steps=54),
+            ui.text("○ — unknown direction · ● — bearing locked. RSSI distance is approximate (±50% near walls).",
                     "bodySmall", color="muted"),
         ], padding=16)
 
@@ -2125,7 +2121,7 @@ class BleRadarLocator(BasePlugin):
                                     padding=2))
         except Exception as e:
             self._log("err", "html: " + str(e)[:200])
-            children.append(ui.card([ui.text("Радар недоступен: " + str(e)[:160], "bodyMedium", color="error")]))
+            children.append(ui.card([ui.text("Radar unavailable: " + str(e)[:160], "bodyMedium", color="error")]))
         children.append(ui.text(self._compass_line(), "bodySmall", color="muted"))
         tcard = self._target_card(ui)
         if tcard is not None:
@@ -2144,15 +2140,15 @@ class BleRadarLocator(BasePlugin):
         mins = ui.lazy_row([ui.chip("≥ {}".format(v), selected=(self._min_rssi == v),
                                     on_click=self._cb(self._set_min_rssi, v)) for v in MIN_RSSIS], spacing=8)
         children = [ui.card([
-            ui.text("Показано {} из {}".format(len(devs), total), "titleMedium"),
-            ui.text("Сортировка", "labelMedium", color="muted"), sorts,
-            ui.text("Мин. сигнал, dBm", "labelMedium", color="muted"), mins,
+            ui.text("Showing {} of {}".format(len(devs), total), "titleMedium"),
+            ui.text("Sort", "labelMedium", color="muted"), sorts,
+            ui.text("Min signal, dBm", "labelMedium", color="muted"), mins,
             ui.row([ui.button("CSV", self._cb(self._export_csv), style="filled"),
-                    ui.button("Очистить", self._cb(self._clear_devices), style="tonal")], spacing=8),
+                    ui.button("Clear", self._cb(self._clear_devices), style="tonal")], spacing=8),
         ], padding=16)]
         if not devs:
-            children.append(ui.card([ui.text("Пока пусто", "titleMedium"),
-                                     ui.text("Запусти скан на вкладке «Радар» или снизь порог сигнала.",
+            children.append(ui.card([ui.text("Empty for now", "titleMedium"),
+                                     ui.text("Start a scan on the Radar tab or lower the signal threshold.",
                                              "bodyMedium", color="muted")], padding=16))
             return children
         now = time.time()
@@ -2166,12 +2162,12 @@ class BleRadarLocator(BasePlugin):
             children.append(ui.card([
                 ui.row([
                     ui.icon("my_location" if is_t else "bluetooth", 22, "warning" if is_t else self._level_color(rssi)),
-                    ui.column([ui.text(d.get("name") or "Без имени", "titleMedium", max_lines=1),
+                    ui.column([ui.text(d.get("name") or "Unnamed", "titleMedium", max_lines=1),
                                ui.text(d["address"], "bodySmall", color="muted")], spacing=0),
                 ], spacing=12),
                 ui.text("{} dBm  ·  ~{}{}".format(rssi, dist, extra), "bodyMedium", color=self._level_color(rssi)),
                 ui.linear_progress(strength),
-                ui.text("виден {} раз  ·  {} с назад  ·  нажми, чтобы искать".format(
+                ui.text("seen {}x  ·  {}s ago  ·  tap to locate".format(
                     d["seen"], int(now - d["last_seen"])), "labelSmall", color="muted"),
             ], padding=14, on_click=self._cb(self._set_target, d["address"])))
         return children
@@ -2181,13 +2177,13 @@ class BleRadarLocator(BasePlugin):
             total = len(self._logs)
             items = list(self._logs[-self.LOG_UI_LINES:])
         children = [ui.card([
-            ui.text("Записей: {}".format(total), "titleMedium"),
-            ui.row([ui.button("Экспорт", self._cb(self._export_logs), style="filled"),
-                    ui.button("Копировать", self._cb(self._copy_logs), style="tonal"),
-                    ui.button("Очистить", self._cb(self._clear_logs), style="text")], spacing=8),
+            ui.text("Entries: {}".format(total), "titleMedium"),
+            ui.row([ui.button("Export", self._cb(self._export_logs), style="filled"),
+                    ui.button("Copy", self._cb(self._copy_logs), style="tonal"),
+                    ui.button("Clear", self._cb(self._clear_logs), style="text")], spacing=8),
         ], padding=16)]
         if not items:
-            children.append(ui.card([ui.text("Логи пусты", "bodyMedium", color="muted")], padding=16))
+            children.append(ui.card([ui.text("No logs yet", "bodyMedium", color="muted")], padding=16))
             return children
         colors = {"err": "error", "warn": "warning", "ok": "success", "info": "secondary"}
         marks = {"err": "✖", "warn": "⚠", "ok": "✔", "info": "•"}
@@ -2201,14 +2197,14 @@ class BleRadarLocator(BasePlugin):
             self.api = api
             if not self._ready:
                 return ui.scaffold(title="BLE Radar Locator", content=ui.column([
-                    ui.text("Плагин не готов", "titleMedium", color="warning")], padding=16))
+                    ui.text("Plugin not ready", "titleMedium", color="warning")], padding=16))
             if self._compass_enabled and self._compass_id is None and not self._compass_failed:
                 self._start_compass()
             if self._gps_enabled and not self._gps_on:
                 self._start_gps()
             if self._gyro_enabled and self._gyro_id is None:
                 self._start_gyro()
-            tabs = ui.tabs(["Радар", "Бета", "Устройства", "Логи"], selected=PAGES.index(self._page),
+            tabs = ui.tabs(["Radar", "Map", "Devices", "Logs"], selected=PAGES.index(self._page),
                            on_select=self._cbv(self._set_page))
             if self._page == "radar":
                 body = self._radar_page(ui)
@@ -2223,7 +2219,7 @@ class BleRadarLocator(BasePlugin):
         except Exception as exc:
             self._log("err", "UI: " + str(exc)[:240])
             return ui.scaffold(title="BLE Radar Locator", content=ui.column([
-                ui.text("Ошибка интерфейса", "titleLarge", color="error"),
+                ui.text("UI Error", "titleLarge", color="error"),
                 ui.text(str(exc)[:300], "bodySmall", color="muted"),
-                ui.button("На радар", self._cb(self._set_page, 0), style="tonal"),
+                ui.button("Back to Radar", self._cb(self._set_page, 0), style="tonal"),
             ], padding=16, spacing=10))
