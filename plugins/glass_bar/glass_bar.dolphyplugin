@@ -2,7 +2,7 @@ __id__ = "glass_bar"
 __name__ = "Glass Bar"
 __version__ = "3.66.0"
 __author__ = "@Da_koroche"
-__description__ = "Liquid-glass панель с режимом Frosted Glass: матирование, мягкое рассеивание, микрозерно, преломление и анимации"
+__description__ = "Liquid-glass bar with Frosted Glass mode: frosting, soft diffusion, micrograin, refraction, and animations"
 __icon__ = "rounded:blur_on"
 __permissions__ = []
 
@@ -12,14 +12,14 @@ import re
 import time
 import traceback
 
-# Liquid-glass панель
+# Liquid-glass panel
 # -------------------
-# * В покое линза лежит внутри панели под выбранной вкладкой (как на твоём скриншоте).
-# * При переключении она «надувается» (становится выше и шире панели), скользит с мягким
-#   перелётом и сдувается обратно уже на новой вкладке.
-# * Размытие: целевой интервал обновления около 60 кадров/с (PixelCopy);
-#   многократно уменьшается с фильтрацией и растягивается обратно.
-# При любой ошибке показывается тост "GlassBar: ..." и возвращается обычная панель.
+# * At rest the lens sits inside the bar under the selected tab (like on the screenshot).
+# * When switching, it "inflates" (becomes taller and wider than the bar), slides with a soft
+#   overshoot, and deflates back onto the new tab.
+# * Blur: target refresh interval ~60 fps (PixelCopy);
+#   repeatedly downscaled with filtering and stretched back up.
+# On any error a "GlassBar: ..." toast is shown and the standard bar is restored.
 
 BT_PATH = ("M17.71,7.71L12,2h-1v7.59L6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 11,14.41V22h1l5.71,-5.71 "
            "-4.3,-4.29 4.3,-4.29zM13,5.83l1.88,1.88L13,9.59V5.83zM14.88,16.29L13,18.17v-3.76l1.88,1.88z")
@@ -39,17 +39,17 @@ SET_PATH = ("M19.14,12.94c0.04,-0.3 0.06,-0.61 0.06,-0.94c0,-0.32 -0.02,-0.64 -0
             "c0.12,-0.22 0.07,-0.47 -0.12,-0.61L19.14,12.94zM12,15.6c-1.98,0 -3.6,-1.62 -3.6,-3.6"
             "s1.62,-3.6 3.6,-3.6s3.6,1.62 3.6,3.6S13.98,15.6 12,15.6z")
 
-# (маршрут, иконка, подпись, префиксы маршрутов, при которых вкладка активна)
+# (route, icon, label, route prefixes where the tab is active)
 TABS = [
     ("bluetooth", BT_PATH, "Bluetooth", ("bluetooth", "ble_section", "bt_")),
-    ("other", EXT_PATH, "Функции", ("other", "ir_", "nfc_", "lan_", "qr_", "tv_", "universal",
+    ("other", EXT_PATH, "Features", ("other", "ir_", "nfc_", "lan_", "qr_", "tv_", "universal",
                                     "flipper", "user_ir", "smarttv", "wifi_print", "audio_scanner",
                                     "nrf_scanner", "network_diagnostic")),
-    ("settings", SET_PATH, "Настройки", ("settings", "accent_color", "theme_mode")),
-    ("plugin_manager", EXT_PATH, "Плагины", ("plugin",)),
+    ("settings", SET_PATH, "Settings", ("settings", "accent_color", "theme_mode")),
+    ("plugin_manager", EXT_PATH, "Plugins", ("plugin",)),
 ]
 
-# На каких экранах панель видна
+# Screens where the bar is visible
 VISIBLE_ROUTES = ("", "bluetooth", "other", "settings", "plugin_manager")
 
 TICK_MS = 16
@@ -156,11 +156,11 @@ half4 main(float2 p) {
     float3 col = float3(content.eval(clamp(p + off * 0.88, lo, hi)).r,
                         content.eval(clamp(p + off, lo, hi)).g,
                         content.eval(clamp(p + off * 1.12, lo, hi)).b);
-    // центр закрываем непрозрачной заливкой: старая серая стрелка не видна, у кромки остаётся преломление
+    // fill the center opaquely: hides the old gray arrow while keeping refraction at the rim
     float cover = smoothstep(dpx * 3.0, dpx * 9.0, dep);
     float3 fill = float3(0.17, 0.15, 0.20) + 0.04 * (1.0 - (q.y + R) / (2.0 * R));
     col = mix(mix(col, float3(0.14, 0.12, 0.16), 0.12) + 0.03, fill, cover);
-    // своя стрелка «назад»
+    // custom back arrow
     float2 A = float2(-0.36 * R, 0.0);
     float da = min(sdSeg(q, A, float2(0.36 * R, 0.0)),
                    min(sdSeg(q, A, float2(-0.08 * R, -0.30 * R)), sdSeg(q, A, float2(-0.08 * R, 0.30 * R))));
@@ -181,7 +181,7 @@ uniform shader content;
 uniform shader icons;
 uniform float2 res;
 uniform float4 bar;    // cx, cy, halfW, halfH (px)
-uniform float4 bub;    // линза: cx, cy, halfW, halfH (px)
+uniform float4 bub;    // lens: cx, cy, halfW, halfH (px)
 uniform float infl;
 uniform float vel;
 uniform float dpx;
@@ -190,19 +190,19 @@ uniform float3 rimTint;
 uniform float3 glowTint;
 uniform float3 refrTint;
 uniform float lsK;
-uniform float bendK;  // сила изгиба линзы
-uniform float sideK;  // сила белого свечения по бокам
-     // стиль LSPosed
+uniform float bendK;  // lens bend strength
+uniform float sideK;  // side white glow strength
+     // LSPosed style
 uniform float crackK;
 uniform float refr;
-uniform float lean;    // наклон линзы при движении
-uniform float dispK;   // сила радужной каймы
-uniform float edgeK;   // ширина полосы искажения
-uniform float tintK;   // непрозрачность заливки панели
-uniform float blurK;   // множитель размытия фона
-uniform float frostK;  // матирование: рассеивание и мягкое снижение насыщенности
-uniform float grainK;  // интенсивность мелкой фактуры матового стекла
-uniform float3 touch;  // x, y и сила водяного бугорка
+uniform float lean;    // lens lean while moving
+uniform float dispK;   // chromatic dispersion strength
+uniform float edgeK;   // distortion rim width
+uniform float tintK;   // bar fill opacity
+uniform float blurK;   // background blur multiplier
+uniform float frostK;  // frosting: diffusion and mild desaturation
+uniform float grainK;  // frosted glass fine grain intensity
+uniform float3 touch;  // x, y, and water-bump strength
 
 float sdBox(float2 p, float2 c, float2 hs) {
     float r = min(hs.x, hs.y);
@@ -248,7 +248,7 @@ float3 blur3(float2 qr, float2 qg, float2 qb, float rad) {
     return s / 13.0;
 }
 
-// размытие, когда каналы не разведены (почти вся панель): 19 отсчётов, три кольца
+// blur when channels are not split (most of the bar): 19 taps, three rings
 float3 blurMono(float2 q, float rad) {
     float3 s = content.eval(cp(q)).rgb;
     for (int i = 0; i < 6; i++) {
@@ -267,7 +267,7 @@ float spec(float2 n, float2 L) {
 float2 crackHash(float2 c) {
     return fract(sin(float2(dot(c, float2(127.1, 311.7)), dot(c, float2(269.5, 183.3)))) * 43758.5453);
 }
-// расстояние до линии излома (px), нормаль к линии и хэш осколка (ячейки Вороного)
+// distance to fracture line (px), line normal, and shard hash (Voronoi cells)
 void crackVor(float2 p, float sc, out float dist, out float2 nrm, out float2 cellH) {
     float2 q = p / sc;
     float2 ip = floor(q);
@@ -312,7 +312,7 @@ half4 main(float2 p) {
     float2 nL = gradL(p);
     float2 nq = (p - bub.xy) / max(bub.zw, float2(1.0));
     float rq = length(nq);
-    // изгиб только внутри линзы (у края гаснет в 0) и только пока палец нажимает (infl > 0)
+    // bend only inside the lens (fades to 0 at edge) and only while finger presses (infl > 0)
     float ring = (1.0 - smoothstep(0.30, 1.0, rq)) * lsK * clamp(infl, 0.0, 1.0);
     float2 pw = p + (p - bub.xy) * ring * bendK;
     float db = dB(pw);
@@ -322,7 +322,7 @@ half4 main(float2 p) {
     float g = clamp(infl, 0.0, 1.0);
     float lensG = lensIn * g;
 
-    // преломление: панель (слабое) и линза (сильное увеличение + складка у кромки)
+    // refraction: bar (mild) and lens (strong zoom + rim fold)
     float tU = clamp(depU / (bar.w * 0.28 * edgeK), 0.0, 1.0);
     float mU = bar.w * 0.26 * refr * pow(1.0 - tU, 2.0) * (1.0 - lensG * (1.0 - 0.6 * lsK));
     float tL = clamp(depL / (bub.w * 0.32 * edgeK), 0.0, 1.0);
@@ -330,36 +330,36 @@ half4 main(float2 p) {
     float mag = (0.03 + 0.10 * lsK) * min(refr, 1.3) * lensG;
 
     float2 base = p + (bub.xy - p) * mag;
-    // трещины: каждый осколок смещает фон на свой угол; у линии излома смещение резче
+    // cracks: each shard offsets background at its own angle; sharper offset near fracture line
     float cvDist = 9999.0;
     float2 cvN = float2(1.0, 0.0);
     float2 cvH = float2(0.0);
     if (crackK > 0.0) {
         crackVor(p, dpx * 46.0, cvDist, cvN, cvH);
-        // линия не прямая: неровная, волнистая
+        // line is not straight: uneven, wavy
         cvDist += (sin(p.x * 0.045 + cvH.x * 6.0) + sin(p.y * 0.061 + cvH.y * 5.0)) * dpx * 1.1;
         float nearLine = exp(-max(cvDist, 0.0) / (dpx * 2.0));
         float keep = crackK * (1.0 - 0.6 * lensG);
-        // грани трещины сдвинуты друг относительно друга по нормали: видна ступенька
+        // crack sides are shifted relative to each other along normal: visible step
         base += cvN * nearLine * dpx * 5.0 * keep;
         base += (cvH - 0.5) * dpx * 4.0 * keep;
     }
     float2 off = -nU * mU - nL * mL;
-    off += (p - bub.xy) * ring * bendK;  // иконки и подписи изгибаются вместе с панелью
-    // краевое преломление (как в KernelSU): смещение по нормали к кромке линзы,
-    // сильнее у самого края, плавно гаснет внутрь на высоту refractionHeight
+    off += (p - bub.xy) * ring * bendK;  // icons and labels bend together with the panel
+    // edge refraction (KernelSU style): offset along normal to lens edge,
+    // strongest at the very edge, smoothly fades inward over refractionHeight
     float edgeR = max(-dl, 0.0);
     float refrR = 1.0 - smoothstep(0.0, bub.w * 0.9, edgeR);
     off += nL * refrR * lensG * lsK * bub.w * bendK * 1.2;
 
-    // Локальная водяная выпуклость под пальцем: без изменения геометрии панели.
+    // Local water bulge under the finger without changing bar geometry.
     float2 td = p - touch.xy;
     float tr = max(dpx * 15.0, 1.0);
     float water = clamp(touch.z, 0.0, 1.0) * exp(-dot(td, td) / (tr * tr));
     float2 waterDir = td / max(length(td), 1.0);
     base += waterDir * water * dpx * 5.0;
 
-    // дисперсия: R, G, B преломляются по-разному
+    // dispersion: R, G, B refract differently
     float disp = (0.14 + 0.06 * g) * dispK;
     float2 sh = float2(vel * dpx * 2.0 * lensG, 0.0);
     float2 pr = base + off * (1.0 - disp) - sh;
@@ -367,7 +367,7 @@ half4 main(float2 p) {
     float2 pb = base + off * (1.0 + disp) + sh;
 
     float frost = clamp(frostK, 0.0, 1.0) * (1.0 - 0.72 * lensG);
-    // Frosted Glass добавляет собственное рассеивание поверх обычного blur.
+    // Frosted Glass adds its own diffusion on top of regular blur.
     float rad = mix(dpx * 3.4, dpx * 1.2, lensG) * blurK + dpx * 2.2 * frost;
     float3 col;
     if (distance(pr, pb) < 0.75) {
@@ -376,8 +376,8 @@ half4 main(float2 p) {
         col = blur3(pr, pg, pb, rad);
     }
 
-    // Цвет стекла: линза чистая и сочная, панель дымчатая.
-    // Световой валик вокруг касания имитирует водяной бугорок.
+    // Glass color: lens is clear and vivid, bar is smoky.
+    // Highlight ridge around touch mimics a water bump.
     float waterRim = exp(-abs(length(td) - dpx * 7.0) / (dpx * 2.0)) * water;
     col += float3(0.16, 0.21, 0.25) * waterRim * 0.42;
     col += float3(0.42, 0.48, 0.52) * exp(-dot(td - float2(-dpx * 2.0, -dpx * 3.0),
@@ -386,23 +386,23 @@ half4 main(float2 p) {
     float luma = dot(col, float3(0.299, 0.587, 0.114));
     col = mix(float3(luma), col, 1.0 + 0.30 * lensG);
 
-    // Frosted Glass: матовая поверхность рассеивает детали, слегка смягчает
-    // насыщенность и добавляет очень мелкую равномерную микрофактуру.
-    // Эффект сильнее на панели и слабее внутри чистой активной линзы.
+    // Frosted Glass: matte surface scatters details, softly eases
+    // saturation, and adds very fine uniform microtexture.
+    // Effect is stronger on the bar and weaker inside the clear active lens.
     float frostLuma = dot(col, float3(0.299, 0.587, 0.114));
     col = mix(col, float3(frostLuma), frost * 0.42);
     float2 grainCell = floor(p / max(dpx * 0.72, 1.0));
     float grainHash = fract(sin(dot(grainCell, float2(127.1, 311.7))) * 43758.5453);
     col += (grainHash - 0.5) * clamp(grainK, 0.0, 1.0) * frost * 0.10;
 
-    // цвет преломления: тема окрашивает фон, который виден сквозь стекло
+    // refraction tint: theme colors the background seen through glass
     col *= mix(float3(1.0), refrTint, 0.9);
     col = mix(col, float3(0.14, 0.12, 0.16), mix(0.15, 0.04, lensG) * tintK * (1.0 - 0.7 * lsK));
-    // в покое линза — плоская светлая таблетка без преломления
+    // at rest the lens is a flat light pill without refraction
     col = mix(col, float3(0.28, 0.26, 0.31), 0.40 * lensIn * (1.0 - g));
     col += 0.015 + 0.03 * lensG;
 
-    // иконки и подписи проходят через то же преломление (и дисперсию по каналам)
+    // icons and labels pass through the same refraction (and channel dispersion)
     float4 ir = float4(icons.eval(cp(pr)));
     float4 ig = float4(icons.eval(cp(pg)));
     float4 ib = float4(icons.eval(cp(pb)));
@@ -415,12 +415,12 @@ half4 main(float2 p) {
 
     float2 L = normalize(float2(-0.55 + vel * 0.4, -0.85));
 
-    // кромка панели
+    // bar edge
     col += exp(-depU / (dpx * 1.1)) * spec(nU, L) * 0.35 * (1.0 - lensG);
-    // край панели просвечивает сквозь линзу
+    // bar edge shows through the lens
     col += 0.20 * exp(-abs(db) / (dpx * 0.9)) * lensG * step(db, 0.0);
 
-    // кромка линзы: радужная обводка (R/B со сдвигом) + свет, «слипающийся» у края
+    // lens rim: rainbow outline (R/B shifted) + light pooling at the edge
     float wR = dpx * 1.3;
     float s1 = spec(nL, L);
     float3 rim = float3(exp(-abs(dl + dpx * 0.8) / wR),
@@ -429,20 +429,20 @@ half4 main(float2 p) {
     col += mix(rim, float3(dot(rim, float3(0.333333))), lsK) * rimTint * s1 * 0.70 * g;
     float band = exp(-depL / (dpx * 5.5)) * lensG;
     col += band * (pow(max(dot(nL, -L), 0.0), 1.5) * 0.16 + pow(max(dot(nL, L), 0.0), 2.0) * 0.12);
-    // тёмная канавка сразу за яркой кромкой: толстое стекло
+    // dark groove right behind the bright rim: thick glass
     col *= 1.0 - 0.16 * exp(-abs(depL - dpx * 3.4) / (dpx * 1.7)) * lensG;
     float edgeL = exp(-abs(dl) / (dpx * 1.6));
     float sideL = clamp(-nL.x, 0.0, 1.0);
     float sideR = clamp(nL.x, 0.0, 1.0);
-    float dyn = 0.55 + 0.45 * clamp(abs(vel) * 2.0, 0.0, 1.0);  // ярче при движении линзы
+    float dyn = 0.55 + 0.45 * clamp(abs(vel) * 2.0, 0.0, 1.0);  // brighter when lens moves
     col = mix(col, col * float3(0.97, 1.0, 1.03), lsK * lensG * 0.30);
     col += float3(1.0) * lsK * lensG * edgeL * (sideL + sideR) * sideK * dyn * 0.9;
     col += float3(1.0) * lsK * lensG * band * 0.10 * sideK * dyn;
-    // тонкий блик по верхней кромке линзы, как на стекле под светом
+    // thin highlight along top lens rim, like glass under light
     float topHL = exp(-abs(p.y - (bub.y - bub.w * 0.82)) / (dpx * 1.2))
                   * clamp(1.0 - abs(p.x - bub.x) / bub.z, 0.0, 1.0);
     col += float3(1.0) * lsK * lensG * topHL * 0.35;
-    // свет от линзы на панель: мягкое белое пятно вокруг линзы, смещено в сторону движения
+    // glow cast from lens onto bar: soft white spot shifted toward movement
     float dlh = sdBox(float2(p.x - vel * dpx * 10.0, p.y), bub.xy, bub.zw);
     float halo = exp(-max(dlh, 0.0) / (dpx * 12.0));
     col += float3(1.0) * lsK * halo * g * sideK * dyn * 0.22;
@@ -452,12 +452,12 @@ half4 main(float2 p) {
         col += glowCol * cg * glowK;
     }
 
-    // трещины: тёмная сердцевина, светлая кромка, блик отражения вдоль линии
+    // cracks: dark core, bright edge, reflection highlight along the line
     if (crackK > 0.0) {
         float line = exp(-max(cvDist, 0.0) / (dpx * 0.5));
         float glint = exp(-max(cvDist, 0.0) / (dpx * 0.2));
         float mask = crackK * (1.0 - 0.55 * lensG);
-        // тонкие ответвления: мелкая сетка, только в части осколков
+        // fine branches: small web, only in some shards
         float dist2;
         float2 n2;
         float2 h2;
@@ -475,14 +475,14 @@ half4 main(float2 p) {
 }
 """
 
-# Стекло на экране Bluetooth (координаты сняты со скриншота шириной 1165 px; всё считается долями ширины экрана)
+# Glass on the Bluetooth screen (coords taken from a 1165 px wide screenshot; everything scaled as fractions of screen width)
 SCR_REF_W = 1165.0
-SCR_REF_BOTTOM = 2448.0   # нижняя граница области контента на скриншоте: 2576 px минус ~128 px системной панели
-SCR_PILL_X0 = 44.0        # левый край переключателя All/BLE/Advert
-SCR_SEG_X0 = 66.0         # внутренняя дорожка переключателя: три равные секции
+SCR_REF_BOTTOM = 2448.0   # bottom of content area on screenshot: 2576 px minus ~128 px system bar
+SCR_PILL_X0 = 44.0        # left edge of All/BLE/Advert switcher
+SCR_SEG_X0 = 66.0         # inner track of switcher: three equal sections
 SCR_SEG_X1 = 1098.0
 SCR_NAMES = ("All", "BLE", "Advert")
-# (ключ, секция: None — всегда, 0 — только «All»; x0, y0, x1, y1; радиус; ширина кромки dp; фаза блика; задержка появления, с; якорь снизу)
+# (key, section: None=always, 0="All" only; x0, y0, x1, y1; radius; rim dp; sheen phase; enter delay s; bottom anchor)
 SCR_ELEMS = (
     ("pill", None, 44.0, 147.0, 1120.0, 322.0, 88.0, 11.0, 0.0, 0.00, False),
     ("card", 0, 44.0, 1187.0, 1120.0, 2078.0, 76.0, 13.0, 1.7, 0.10, True),
@@ -518,7 +518,7 @@ half4 main(float2 p) {
     float dep = max(-d, 0.0);
     float2 q0 = p - c;
     float yN = clamp(0.5 + q0.y / (2.0 * hs.y), 0.0, 1.0);
-    // лёгкая вуаль по всей поверхности: середина остаётся живым интерфейсом
+    // subtle veil over the entire surface: center stays live UI
     float Av = a * (0.035 + 0.06 * (1.0 - yN)) * k;
     float3 Cv = float3(0.92, 0.90, 1.0);
     if (dep > band * 1.5) {
@@ -543,7 +543,7 @@ half4 main(float2 p) {
     }
     float A = Av + Ab * (1.0 - Av);
     float3 P = Cv * Av + cr * Ab * (1.0 - Av);
-    // бегущий по кромке блик, «пробег» света при появлении и вспышка при импульсе
+    // running highlight along rim, light sweep on enter, and flash on pulse
     float ang = t * 0.45 + seed;
     float2 L = float2(cos(ang), sin(ang));
     float edge = exp(-dep / (dpx * 1.3));
@@ -553,7 +553,7 @@ half4 main(float2 p) {
     dth = min(dth, 1.0 - dth);
     float sweep = exp(-dth * dth * 260.0) * (1.0 - smoothstep(0.88, 1.0, intro)) * step(0.001, intro);
     float s = edge * (sp * 0.50 + sweep * 1.1 + pulse * 0.6) * a * k;
-    // радужная кайма по кромке
+    // rainbow fringe along rim
     float wR = dpx * 1.2;
     float3 rim = float3(exp(-abs(d + dpx * 0.8) / wR), exp(-abs(d) / wR), exp(-abs(d - dpx * 0.8) / wR));
     float rs = (0.55 * pow(max(dot(n, L), 0.0), 2.0) + 0.10) * 0.55 * a * k;
@@ -561,11 +561,11 @@ half4 main(float2 p) {
     A = clamp(A + rim.g * rs * 0.7, 0.0, 1.0);
     P += float3(s);
     A = clamp(A + s * 0.85, 0.0, 1.0);
-    // тёмный жёлоб сразу за кромкой: толстое стекло
+    // dark trough right behind the rim: thick glass
     float gv = 0.16 * exp(-abs(dep - dpx * 3.6) / (dpx * 1.8)) * a * k;
     P *= (1.0 - gv);
     A = A + gv * (1.0 - A);
-    // внешнее свечение
+    // outer glow
     float go = exp(-max(d, 0.0) / (dpx * 3.2)) * (0.05 + 0.10 * pulse) * (1.0 - a) * k;
     P += float3(0.95, 0.80, 0.98) * go;
     A = clamp(A + go, 0.0, 1.0);
@@ -615,7 +615,7 @@ half4 main(float2 p) {
     float2 n = sdn(p, c, hs, r);
     float2 lo = float2(0.5);
     float2 hi = res - 0.5;
-    // Фон берём из левого поля снимка на той же высоте: родной переключатель под окном закрыт целиком.
+    // Background sampled from left margin at same height: native switcher underneath is fully covered.
     float2 wv = float2(sin(p.y * 0.045 + t * 1.7 + tilt.x * 2.0), cos(p.x * 0.035 - t * 1.3 + tilt.y * 2.0)) * dpx * 1.6 * sty.y;
     wv += tilt * dpx * 5.0;
     float2 wd = -n * dpx * 5.0 * exp(-dep / (dpx * 4.0));
@@ -627,12 +627,12 @@ half4 main(float2 p) {
                  + content.eval(clamp(bq + float2(0.0, bo), lo, hi)).rgb
                  + content.eval(clamp(bq - float2(0.0, bo), lo, hi)).rgb) / 6.0;
     float yN = clamp((p.y - (c.y - hs.y)) / (2.0 * hs.y), 0.0, 1.0);
-    // Дорожка почти прозрачная: фон страницы плюс лёгкая дымка.
+    // Track is almost transparent: page background plus light haze.
     float3 col = bg * sty.z + float3(0.012, 0.012, 0.018) + 0.012 * (1.0 - yN);
-    // матовость: мелкое зерно вместо гладкого стекла
+    // frost: fine grain instead of smooth glass
     float nz = fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
     col += nz * sty.w;
-    // Две диагональные световые полосы медленно скользят по стеклу.
+    // Two diagonal light bands slowly glide across the glass.
     float u = (p.x * 0.82 + p.y * 0.57) / res.y;
     float ph = fract(u * 0.55 - t * 0.06 + seed * 0.13);
     float z = (ph - 0.5) * 7.0;
@@ -654,7 +654,7 @@ half4 main(float2 p) {
     col *= 1.0 - 0.10 * exp(-abs(dep - dpx * 3.4) / (dpx * 1.7));
     float sideK = pow(abs(n.x), 4.0);
     col += float3(0.85, 0.80, 1.0) * sideK * exp(-dep / (dpx * 4.0)) * 0.10 * k * sty.x;
-    // Линза: прозрачное стекло, которое увеличивает подписи и преломляет их у кромки.
+    // Lens: clear glass that magnifies labels and refracts them at the rim.
     float2 lc = float2(lens.x + lens.z * 0.5, lens.y + lens.w * 0.5);
     float wob = sin(t * 2.6 + lc.y * 0.03) * 0.010 * (1.0 + 2.0 * stretch);
     float2 lhs = float2(lens.z * 0.5 * (1.0 + 0.10 * stretch + 0.10 * infl + wob),
@@ -678,7 +678,7 @@ half4 main(float2 p) {
     col += (nl.x * tilt.x + nl.y * tilt.y) * 0.04 * la;
     float rr = length(p - c) / (res.x * 0.5);
     col += float3(0.70, 0.62, 1.0) * exp(-pow(rr - intro * 1.2, 2.0) * 60.0) * 0.12 * f * (1.0 - intro);
-    // Подписи: вне линзы обычные, внутри увеличены, со складкой у кромки и радужной дисперсией.
+    // Labels: normal outside lens, magnified inside with rim fold and rainbow dispersion.
     float tt = clamp(depl / (lhs.y * 0.55), 0.0, 1.0);
     float em = lhs.y * 0.32 * pow(1.0 - tt, 2.0);
     float mag = 1.14 + 0.12 * infl;
@@ -702,7 +702,7 @@ half4 main(float2 p) {
 """
 
 SCR_PM_REF_W = 905.0
-# (ключ, x0, y0, x1, y1, seed, задержка появления, с) — иконки шапки вкладки «Плагины»
+# (key, x0, y0, x1, y1, seed, enter delay s) — header icons on Plugins tab
 SCR_PM = (
     ("pm_add", 649.0, 121.0, 717.0, 189.0, 0.0, 0.00),
     ("pm_store", 726.0, 121.0, 794.0, 189.0, 1.3, 0.08),
@@ -851,17 +851,17 @@ def make_proxies():
     return Run, Clk, Pcl, Upd, Tch, Frm
 
 
-# Темы бара: (кромка, свечение, цвет преломления). Тема 0 — прежний вид.
+# Bar themes: (rim, glow, refraction tint). Theme 0 is the original look.
 THEMES = (
-    ((1.00, 1.00, 1.00), (0.95, 0.80, 0.98), (1.00, 1.00, 1.00)),  # 0 Классика
-    ((0.30, 0.80, 1.00), (0.20, 0.62, 1.00), (0.45, 0.80, 1.00)),  # 1 Неон-голубой
-    ((1.00, 0.35, 0.90), (0.72, 0.25, 1.00), (1.00, 0.55, 0.95)),  # 2 Фиолетово-розовый
-    ((0.95, 0.97, 1.00), (0.85, 0.90, 1.00), (0.95, 0.97, 1.00)),  # 3 Стеклянный белый
+    ((1.00, 1.00, 1.00), (0.95, 0.80, 0.98), (1.00, 1.00, 1.00)),  # 0 Classic
+    ((0.30, 0.80, 1.00), (0.20, 0.62, 1.00), (0.45, 0.80, 1.00)),  # 1 Neon Blue
+    ((1.00, 0.35, 0.90), (0.72, 0.25, 1.00), (1.00, 0.55, 0.95)),  # 2 Purple-Pink
+    ((0.95, 0.97, 1.00), (0.85, 0.90, 1.00), (0.95, 0.97, 1.00)),  # 3 Glass White
 )
 
 
 class GlassBar(BasePlugin):
-    # ------------------------------------------------------------------ жизненный цикл
+    # ------------------------------------------------------------------ lifecycle
     def on_plugin_load(self):
         self.fx_on = True
         self.pm_wave_pending = False
@@ -1000,21 +1000,21 @@ class GlassBar(BasePlugin):
         self.hook_surface("bottom_bar", "bar", "replace", 100)
         self.hook_action("bluetooth.section.select", 10)
         self.api.registerSettings("Glass Bar", json.dumps([
-            {"type": "header", "title": "Разделы настроек"},
-            {"type": "nav", "title": "Панель", "subtitle": "Стиль LSPosed, стекло, трещины, кнопка и заголовок, масштаб",
+            {"type": "header", "title": "Settings sections"},
+            {"type": "nav", "title": "Bar", "subtitle": "LSPosed style, glass, cracks, button & title, scale",
              "icon": "tune", "screen": "glass_panel"},
-            {"type": "nav", "title": "Визуал", "subtitle": "Свечение, преломление, прозрачность, размытие, Frosted Glass",
+            {"type": "nav", "title": "Visual", "subtitle": "Glow, refraction, transparency, blur, Frosted Glass",
              "icon": "tune", "screen": "glass_settings"},
-            {"type": "nav", "title": "Анимация", "subtitle": "Желейная анимация, верхние накладки, наклон, движение",
+            {"type": "nav", "title": "Animation", "subtitle": "Jelly animation, top overlays, tilt, motion",
              "icon": "tune", "screen": "glass_anim"},
-            {"type": "nav", "title": "Bluetooth", "subtitle": "Стекло на экране All/BLE/Advert и калибровка",
+            {"type": "nav", "title": "Bluetooth", "subtitle": "Glass on All/BLE/Advert screen and calibration",
              "icon": "tune", "screen": "glass_bt"},
-            {"type": "nav", "title": "Бета", "subtitle": "Экспериментальные функции: трещины, наклон, автокалибровка",
+            {"type": "nav", "title": "Beta", "subtitle": "Experimental features: cracks, tilt, auto-calibration",
              "icon": "tune", "screen": "glass_beta"},
-            {"type": "nav", "title": "Система", "subtitle": "Профиль производительности и окно логов",
+            {"type": "nav", "title": "System", "subtitle": "Performance profile and log overlay",
              "icon": "speed", "screen": "glass_system"},
         ]), 30)
-        self._log("Glass Bar " + str(globals().get("__version__", "?")) + " загружен")
+        self._log("Glass Bar " + str(globals().get("__version__", "?")) + " loaded")
         self._anim_load()
         self._log_device()
         self._start()
@@ -1026,7 +1026,7 @@ class GlassBar(BasePlugin):
         self._stop()
 
     def on_activity_create(self, activity):
-        self._log("activity create (маршрут=" + (self.route or "-") + ")")
+        self._log("activity create (route=" + (self.route or "-") + ")")
         self.scr_miss = 0
         self._scr_watch_start()
         if self.alive and self.handler is not None:
@@ -1044,7 +1044,7 @@ class GlassBar(BasePlugin):
         self.scr_miss = 0
         self._scr_watch_start()
         lc = getattr(self, "last_nav_call", 0.0)
-        late = (" (+" + str(int((time.time() - lc) * 1000)) + " мс после navigate_app)") if lc and time.time() - lc < 10.0 else ""
+        late = (" (+" + str(int((time.time() - lc) * 1000)) + " ms after navigate_app)") if lc and time.time() - lc < 10.0 else ""
         self._log("nav → " + self.route + late)
         if not self.route.lower().startswith("plugin/"):
             self.preview = False
@@ -1056,7 +1056,7 @@ class GlassBar(BasePlugin):
         self._log("setting " + str(payload))
         if self.get_setting("glass_enabled", True):
             if self.handler is not None:
-                self.scr_dead = False  # явное включение — разрешаем пересборку
+                self.scr_dead = False  # explicit enable: allow rebuild
                 self.tick_running = True
                 self._post(self._setup, 0)
         else:
@@ -1064,7 +1064,7 @@ class GlassBar(BasePlugin):
             self.native_ok = False
         self.refresh()
 
-    # ------------------------------------------------------------------ служебное
+    # ------------------------------------------------------------------ helpers
     def _start(self):
         try:
             from java import jclass
@@ -1135,7 +1135,7 @@ class GlassBar(BasePlugin):
             self.refresh()
         except Exception:
             pass
-        # Планируем повторную попытку сборки через 1.5 с
+        # Schedule a rebuild retry in 1.5s
         try:
             if self.alive and self.handler is not None:
                 self._post(self._setup, 1500)
@@ -1156,7 +1156,7 @@ class GlassBar(BasePlugin):
     def _route_visible(self):
         return self.route.lower() in VISIBLE_ROUTES or self.preview
 
-    # ------------------------------------------------------------------ сборка окна
+    # ------------------------------------------------------------------ window setup
     def _glass(self, h, base, filt, tint, stroke_w, stroke_col):
         from java import jclass, jarray, jint
         act = self.act
@@ -1203,13 +1203,13 @@ class GlassBar(BasePlugin):
             if act is None:
                 self.retries += 1
                 if self.retries == 12:
-                    self._log("ERR getActivity() вернул None (12 попыток)")
-                    self.err = "getActivity() вернул None"
+                    self._log("ERR getActivity() returned None (12 attempts)")
+                    self.err = "getActivity() returned None"
                     self.refresh()
                 if self.retries < 200:
                     self._post(self._setup, 600)
                 return
-            self.retries = 0  # успешно — сбрасываем серию неудач
+            self.retries = 0  # success: reset failure streak
             self.stage = "teardown"
             self._teardown_ui()
             self.act = act
@@ -1235,12 +1235,12 @@ class GlassBar(BasePlugin):
             screen_w = int(act.getWindow().getDecorView().getWidth()) or int(act.getResources().getDisplayMetrics().widthPixels)
             w = int(min(screen_w * 0.92, dp(460)) * 0.77 * bk)
             w = max(dp(120), min(w, screen_w - 2 * bdp(14) - dp(8)))
-            self.pad = bdp(14)               # запас по бокам, чтобы линза могла «надуваться»
+            self.pad = bdp(14)               # side padding so the lens can inflate
             self.tw = w // len(TABS)
             self.w_bar = w
             self.stage = "shader"
             sh = self._try_shader()
-            # Если пользователь выбрал классический стиль — принудительно fallback
+            # If the user chose classic style, force fallback
             if sh and bool(self.get_setting("glass_style_fallback", False)):
                 sh = False
                 self.shader = None
@@ -1266,7 +1266,7 @@ class GlassBar(BasePlugin):
                 glass_iv = ImageView(act)
                 glass_iv.setScaleType(ImageView.ScaleType.FIT_XY)
                 root.addView(glass_iv, FLP(-1, -1))
-                bub = View(act)  # невидимый держатель состояния линзы (в окно не добавляется)
+                bub = View(act)  # invisible lens state holder (not added to window)
             else:
                 bar, bar_iv = self._glass(
                     bar_h, 0xCC1B1720, 0x26000000,
@@ -1290,9 +1290,9 @@ class GlassBar(BasePlugin):
             # or long-clickable. Without this, the whole tab row can ignore taps/swipes.
             row.setClickable(True)
             row.setFocusable(True)
-            row.setContentDescription("Glass Bar: навигация по разделам")
+            row.setContentDescription("Glass Bar: section navigation")
             row.setOnTouchListener(self.Tch(self._on_touch))
-            row.setImportantForAccessibility(2)  # вкладки доступны как отдельные кнопки
+            row.setImportantForAccessibility(2)  # tabs are exposed as separate buttons
             lpr = FLP(w, bar_h)
             lpr.topMargin = bar_top
             lpr.leftMargin = self.pad
@@ -1317,7 +1317,7 @@ class GlassBar(BasePlugin):
             self.row = row
             self.tab_views = []
             self.bub = bub
-            # key -> (контейнер, картинка, отступ по x, отступ по y, конечная ширина блюра)
+            # key -> (container, image, offset x, offset y, final blur width)
             self.sh = sh
             self.glass_iv = glass_iv
             self.bub_top = bub_top
@@ -1343,13 +1343,13 @@ class GlassBar(BasePlugin):
                 self._setup_scr(act)
             except Exception as se:
                 self._scr_kill()
-                self._log("ERR стекло экрана: " + type(se).__name__ + ": " + str(se)[:160])
+                self._log("ERR screen glass: " + type(se).__name__ + ": " + str(se)[:160])
             self.stage = "log"
             try:
                 self._setup_log(act, w, win_h - bar_top)
             except Exception as le:
                 self.logw = None
-                self._log("ERR панель логов: " + type(le).__name__ + ": " + str(le)[:160])
+                self._log("ERR log panel: " + type(le).__name__ + ": " + str(le)[:160])
             self.stage = "tabs"
             self._fill_tabs()
             self.native_ok = True
@@ -1357,14 +1357,14 @@ class GlassBar(BasePlugin):
             self.stage = "show"
             self._sync()
             self.stage = "ok"
-            # Возобновляем тик после teardown+setup
+            # Resume tick after teardown+setup
             if not self.tick_running:
                 self.tick_running = True
                 try:
                     self.choreo.getInstance().postFrameCallback(self.frame_cb)
                 except Exception:
                     pass
-            self._log("setup ok: стиль=" + ("шейдер" if sh else "классика") + " окно=" + str(win_w) + "x" + str(win_h)
+            self._log("setup ok: style=" + ("shader" if sh else "classic") + " win=" + str(win_w) + "x" + str(win_h)
                       + " bar_w=" + str(w) + " dens=" + str(round(float(dens), 2)))
             self.refresh()
         except Exception as e:
@@ -1455,10 +1455,10 @@ class GlassBar(BasePlugin):
         if move:
             self._spring_to(self._tab_x(sel_idx))
 
-    # --- пружинная физика линзы ------------------------------------------------
-    # Линза — это масса на пружине: её тянет к выбранной вкладке, она разгоняется,
-    # слегка перелетает и затухает. Размер зависит от скорости и расстояния:
-    # в движении надувается и вытягивается вдоль движения, у цели сдувается.
+    # --- lens spring physics ---------------------------------------------------
+    # The lens is a mass on a spring: pulled toward the selected tab, accelerates,
+    # slightly overshoots and settles. Size depends on speed and distance:
+    # inflates and stretches along motion while moving, deflates at target.
     def _spring_to(self, x1):
         if self.bub is None:
             return
@@ -1480,7 +1480,7 @@ class GlassBar(BasePlugin):
             self.infl = 0.0
             return
         if self.anim is not None:
-            return  # пружина уже работает: у неё просто новая цель
+            return  # spring already running: just updated target
         import time
         from java import jclass, jarray, jfloat
         self.sx = float(self.bub.getTranslationX())
@@ -1508,11 +1508,11 @@ class GlassBar(BasePlugin):
             return
         jelly_mode = bool(self.get_setting("glass_anim_jelly", True))
         if jelly_mode:
-            k = 260.0                              # мягче пружина: дольше плывёт
-            c = 2.0 * 0.82 * math.sqrt(k)         # затухание: мягче останавливается
+            k = 260.0                              # softer spring: glides longer
+            c = 2.0 * 0.82 * math.sqrt(k)         # damping: settles softly
         else:
-            k = 300.0                              # упругое, без желейных перелётов
-            c = 2.0 * 1.0 * math.sqrt(k)          # критическое затухание
+            k = 300.0                              # snappy, no jelly overshoot
+            c = 2.0 * 1.0 * math.sqrt(k)          # critical damping
         steps = max(1, int(dt / 0.008))
         h = dt / steps
         for _ in range(steps):
@@ -1521,7 +1521,7 @@ class GlassBar(BasePlugin):
             self.sx += self.sv * h
         tw = float(self.tw)
         if jelly_mode:
-            # Вторая, «желейная» пружина: форма догоняет скорость, перелетает и дрожит
+            # Second "jelly" spring: shape chases velocity, overshoots, wobbles
             kq = 420.0
             cq = 2.0 * 0.30 * math.sqrt(kq)
             qt = min(0.34, abs(self.sv) / (tw * 7.0)) * self.jelly
@@ -1530,7 +1530,7 @@ class GlassBar(BasePlugin):
                 self.wv += aq * h
                 self.wq += self.wv * h
         else:
-            # Водяная пластика создаётся шейдером локально под пальцем
+            # Water ripple is rendered locally in shader under finger
             self.wq = 0.0
             self.wv = 0.0
             if not self.pressed and self.touch_strength > 0.0:
@@ -1541,7 +1541,7 @@ class GlassBar(BasePlugin):
         dist = abs(self.sx - self.bub_target) / tw
         want = min(1.0, speed + dist * 0.7)
         if self.pressed:
-            want = 1.0  # пока палец на панели, линза остаётся надутой
+            want = 1.0  # keep lens inflated while finger is on bar
         self.infl += (want - self.infl) * min(1.0, dt * 9.0)
         q = self.wq
         if jelly_mode:
@@ -1592,13 +1592,13 @@ class GlassBar(BasePlugin):
 
         def update(p):
             p = min(1.0, max(0.0, p))
-            # easeOutBack: мягкий перелёт и возврат
+            # easeOutBack: soft overshoot and return
             c1 = 1.25
             c3 = c1 + 1.0
             q = p - 1.0
             e = 1.0 + c3 * q * q * q + c1 * q * q
             bub.setTranslationX(float(x0 + (x1 - x0) * e))
-            # линза «надувается» в середине пути и сдувается к концу
+            # lens inflates mid-flight and deflates near end
             s = math.sin(math.pi * p)
             bub.setScaleX(float(1.0 + 0.30 * s))
             bub.setScaleY(float(1.0 + 0.45 * s))
@@ -1607,7 +1607,7 @@ class GlassBar(BasePlugin):
         anim.start()
         self.anim = anim
 
-    # ------------------------------------------------------------------ шейдер (Android 13+)
+    # ------------------------------------------------------------------ shader (Android 13+)
     def _try_shader(self):
         try:
             from java import jclass
@@ -1621,7 +1621,7 @@ class GlassBar(BasePlugin):
             if not self.sh_failed:
                 self.sh_failed = True
                 try:
-                    self.toast("GlassBar: шейдер недоступен, обычный режим (" + str(e)[:100] + ")")
+                    self.toast("GlassBar: shader unavailable, fallback mode (" + str(e)[:100] + ")")
                 except Exception:
                     pass
             return False
@@ -1686,11 +1686,11 @@ class GlassBar(BasePlugin):
         self.perf_profile = profile if profile in ("quality", "balanced", "battery", "manual") else "balanced"
 
     def _apply_live(self):
-        # применяем настройки сразу, без пересборки окна
+        # apply settings immediately without rebuilding window
         self._read_settings()
         sh = self.shader
         if sh is None or not self.sh:
-            self._log("Frosted Glass: настройки прочитаны, но шейдер не активен (sh=" + str(bool(self.sh)) + ", shader=" + str(sh is not None) + ")")
+            self._log("Frosted Glass: settings read, but shader inactive (sh=" + str(bool(self.sh)) + ", shader=" + str(sh is not None) + ")")
             return
         try:
             sh.setFloatUniform("glowK", float(self.glow_amt / 30.0))
@@ -1703,7 +1703,7 @@ class GlassBar(BasePlugin):
             sh.setFloatUniform("blurK", float(self.blur_amt / 100.0))
             sh.setFloatUniform("frostK", float(self.frost_amt / 100.0))
             sh.setFloatUniform("grainK", float(self.grain_amt / 100.0))
-            self._log("Frosted Glass применён: матирование=" + str(round(self.frost_amt, 1)) + ", зерно=" + str(round(self.grain_amt, 1)))
+            self._log("Frosted Glass applied: frost=" + str(round(self.frost_amt, 1)) + ", grain=" + str(round(self.grain_amt, 1)))
             sh.setFloatUniform("dispK", float(self.disp_amt / 100.0))
             sh.setFloatUniform("edgeK", float(max(self.edge_amt, 10.0) / 100.0))
             self._push(True)
@@ -1717,7 +1717,7 @@ class GlassBar(BasePlugin):
                 self.set_setting("glass_perf_profile", "manual")
             self.set_setting(key, float(v))
             if key in ("glass_frost_amt", "glass_grain_amt"):
-                self._log("ползунок " + key + " → " + str(round(float(v), 1)))
+                self._log("slider " + key + " → " + str(round(float(v), 1)))
             self._apply_live()
             self.refresh()
         return cb
@@ -1734,13 +1734,13 @@ class GlassBar(BasePlugin):
         self.refresh()
 
     PERF_PROFILES = {
-        "quality": {"title": "Качество", "subtitle": "Максимальная детализация: масштаб 100%, до 60 кадров/с",
+        "quality": {"title": "Quality", "subtitle": "Max detail: 100% scale, up to 60 fps",
                      "scale": 100.0, "fps": 60.0, "blur": 100.0},
-        "balanced": {"title": "Баланс", "subtitle": "Оптимальный режим для повседневного использования",
+        "balanced": {"title": "Balanced", "subtitle": "Optimal mode for everyday use",
                       "scale": 70.0, "fps": 30.0, "blur": 85.0},
-        "battery": {"title": "Экономия батареи", "subtitle": "Меньше захватов экрана и ниже разрешение буферов",
+        "battery": {"title": "Battery saver", "subtitle": "Fewer screen captures and lower buffer resolution",
                      "scale": 45.0, "fps": 15.0, "blur": 55.0},
-        "manual": {"title": "Свои значения", "subtitle": "Используются значения из ручных слайдеров",
+        "manual": {"title": "Custom", "subtitle": "Uses values from manual sliders",
                     "scale": None, "fps": None, "blur": None},
     }
 
@@ -1755,8 +1755,8 @@ class GlassBar(BasePlugin):
             self.set_setting("glass_blur_amt", profile["blur"])
         self._read_settings()
         self._apply_live()
-        self._log("профиль производительности: " + profile["title"])
-        self.perf_profile = name  # явно синхронизируем до refresh
+        self._log("performance profile: " + profile["title"])
+        self.perf_profile = name  # sync explicitly before refresh
         self.refresh()
 
     def _profile_cb(self, name):
@@ -1798,11 +1798,11 @@ class GlassBar(BasePlugin):
 
     def _apply_mode(self, m):
         self.set_setting("glass_mode", int(m))
-        if m == 1:      # бар с LS: линза LSPosed + желе
+        if m == 1:      # LS Bar: LSPosed lens + jelly
             ls, jelly = True, True
-        elif m == 2:    # обычный: без LS, водяной бугорок 21.6
+        elif m == 2:    # standard: no LS, water bump 21.6
             ls, jelly = False, False
-        else:           # версия 21.5: без LS, желейная линза
+        else:           # v21.5: no LS, jelly lens
             ls, jelly = False, True
         self.set_setting("glass_ls_style", ls)
         self.set_setting("glass_anim_jelly", jelly)
@@ -1811,68 +1811,68 @@ class GlassBar(BasePlugin):
 
     def _mode_head(self, ui):
         cur = int(self.get_setting("glass_mode", 1))
-        names = {1: "Бар с LS", 2: "Обычный", 3: "Версия 21.5"}
+        names = {1: "LS Bar", 2: "Standard", 3: "Version 21.5"}
         descr = {
-            1: "Линза LSPosed: сильное увеличение, изгиб, свет по бокам, желе",
-            2: "Без LS, водяной бугорок (версия 21.6)",
-            3: "Без LS, желейная линза как в 21.5",
+            1: "LSPosed lens: strong zoom, bend, side glow, jelly",
+            2: "No LS, water bump (v21.6)",
+            3: "No LS, jelly lens like v21.5",
         }
         def on_mode(v):
             self._apply_mode(max(1, min(3, int(round(v)))))
         return [
-            ui.text("Режим", "titleMedium", "#FFFFFF"),
-            ui.text("Режим: " + names.get(cur, "Бар с LS"), "titleSmall", "#FFFFFF"),
+            ui.text("Mode", "titleMedium", "#FFFFFF"),
+            ui.text("Mode: " + names.get(cur, "LS Bar"), "titleSmall", "#FFFFFF"),
             ui.text(descr.get(cur, ""), "bodySmall", "#CCFFFFFF"),
             ui.slider(float(cur), on_mode, 1, 3, "", 2),
-            ui.text("1 — Бар с LS, 2 — Обычный, 3 — Версия 21.5", "bodySmall", "#CCFFFFFF"),
+            ui.text("1 — LS Bar, 2 — Standard, 3 — Version 21.5", "bodySmall", "#CCFFFFFF"),
         ]
 
     def screen_glass_panel(self, ui, api, state):
         self._read_settings()
-        return self._rows_screen(ui, "Панель", head=self._mode_head(ui), rows=[
-            ("sw", "glass_enabled", "Эффект стекла", "Выключите, чтобы вернуть обычную плавающую панель", True),
-            ("sw", "glass_ls_style", "Стиль LSPosed", "Сильное увеличение иконок под линзой и синяя кромка", True),
-            ("sw", "glass_style_fallback", "Стиль бара: стекло без шейдера", "Классическая круглая линза без AGSL-шейдера", False),
-            ("sw", "glass_btn", "Стеклянная кнопка «назад»", "Стекло поверх кнопки в левом верхнем углу", True),
-            ("sw", "glass_ttl", "Стеклянный заголовок", "Парящая стеклянная капсула над названием экрана", True),
-            ("sl", "glass_bar_scale", "Масштаб нижней панели, %", 70, 130, 59, 100),
-            ("sl", "glass_bend_amt", "Сила изгиба линзы", 0, 100, 19, 44),
-            ("sl", "glass_side_glow", "Сила белого свечения по бокам", 0, 100, 19, 60),
+        return self._rows_screen(ui, "Bar", head=self._mode_head(ui), rows=[
+            ("sw", "glass_enabled", "Glass effect", "Turn off to restore the standard floating bar", True),
+            ("sw", "glass_ls_style", "LSPosed style", "Strong icon zoom under the lens with a blue rim", True),
+            ("sw", "glass_style_fallback", "Bar style: glass without shader", "Classic round lens without AGSL shader", False),
+            ("sw", "glass_btn", "Glass back button", "Glass overlay on the top-left button", True),
+            ("sw", "glass_ttl", "Glass title", "Floating glass capsule over the screen title", True),
+            ("sl", "glass_bar_scale", "Bottom bar scale, %", 70, 130, 59, 100),
+            ("sl", "glass_bend_amt", "Lens bend strength", 0, 100, 19, 44),
+            ("sl", "glass_side_glow", "Side white glow strength", 0, 100, 19, 60),
         ])
 
     def screen_glass_anim(self, ui, api, state):
         self._read_settings()
-        return self._rows_screen(ui, "Анимация", [
-            ("sw", "glass_anim_jelly", "Желейная анимация (стиль 21.5)", "Линза растягивается и раскачивается. Выключено — водяной бугорок (21.6)", True),
-            ("sw", "glass_fx", "Анимация верхних элементов", "Желейный разгон и «шлепок» при остановке верхних накладок", True),
-            ("sw", "glass_reduce_motion", "Уменьшить движение", "Отключает перелёты и пружинные анимации для доступности", False),
-            ("sw", "haptic_sections", "Вибрация при смене секции", "Короткий отклик, когда переключается All, BLE или Advert", False),
+        return self._rows_screen(ui, "Animation", [
+            ("sw", "glass_anim_jelly", "Jelly animation (v21.5 style)", "Lens stretches and wobbles. Off = water bump (v21.6)", True),
+            ("sw", "glass_fx", "Top element animations", "Jelly launch and settle bounce for top overlays", True),
+            ("sw", "glass_reduce_motion", "Reduce motion", "Disables overshoots and spring animations for accessibility", False),
+            ("sw", "haptic_sections", "Haptic on section change", "Short pulse when switching All, BLE, or Advert", False),
         ])
 
     def screen_glass_bt(self, ui, api, state):
         self._read_settings()
         return self._rows_screen(ui, "Bluetooth", [
-            ("sw", "glass_scr", "Стекло на экране Bluetooth", "Матовый переключатель All/BLE/Advert и кромка-стекло вокруг карточки и кнопок", True),
-            ("sw", "glass_scr_fx", "Анимации стекла на экране", "Появление с «пробегом» света, живой блик по кромке, вспышка при смене секции", True),
-            ("sw", "glass_scr_top", "Верхняя панель", "Переключатель All / BLE / Advert вверху экрана", True),
-            ("sw", "glass_scr_bot", "Нижняя часть", "Карточка и кнопки внизу экрана", True),
-            ("sl", "glass_scr_dy_top", "Сдвиг стекла сверху, dp", -30, 30, 59, 0),
-            ("sl", "glass_scr_dy_bot", "Сдвиг стекла снизу, dp", -60, 60, 119, 0),
+            ("sw", "glass_scr", "Glass on Bluetooth screen", "Frosted All/BLE/Advert switcher and glass rims on card and buttons", True),
+            ("sw", "glass_scr_fx", "Screen glass animations", "Enter sweep light, live rim sheen, flash on section switch", True),
+            ("sw", "glass_scr_top", "Top bar", "All / BLE / Advert switcher at top of screen", True),
+            ("sw", "glass_scr_bot", "Bottom area", "Card and buttons at bottom of screen", True),
+            ("sl", "glass_scr_dy_top", "Top glass offset, dp", -30, 30, 59, 0),
+            ("sl", "glass_scr_dy_bot", "Bottom glass offset, dp", -60, 60, 119, 0),
         ])
 
     def screen_glass_beta(self, ui, api, state):
         self._read_settings()
-        return self._rows_screen(ui, "Бета", [
-            ("sw", "glass_cracks", "Трещины", "Экспериментально: может влиять на переключение вкладок", False),
-            ("sw", "glass_tilt", "Наклон: вода в стекле", "Экспериментально: датчик наклона может выдавать ошибку", False),
-            ("sw", "glass_scr_auto_cal", "Автокалибровка экрана Bluetooth", "Экспериментально: может сдвигать нижние элементы", False),
+        return self._rows_screen(ui, "Beta", [
+            ("sw", "glass_cracks", "Cracks", "Experimental: may affect tab switching", False),
+            ("sw", "glass_tilt", "Tilt: water in glass", "Experimental: tilt sensor may fail on some devices", False),
+            ("sw", "glass_scr_auto_cal", "Bluetooth screen auto-calibration", "Experimental: may shift bottom elements", False),
         ])
 
     def screen_glass_system(self, ui, api, state):
         self._read_settings()
         W = "#FFFFFF"
         W2 = "#CCFFFFFF"
-        extra = [ui.text("Профиль производительности", "titleMedium", W)]
+        extra = [ui.text("Performance profile", "titleMedium", W)]
         for key in ("quality", "balanced", "battery", "manual"):
             p = self.PERF_PROFILES[key]
             selected = key == self.perf_profile
@@ -1880,10 +1880,10 @@ class GlassBar(BasePlugin):
             extra.append(ui.card([
                 ui.text(title, "titleSmall", W),
                 ui.text(p["subtitle"], "bodySmall", W2),
-                ui.button("Выбрать", lambda k=key: self._set_perf_profile(k)),
+                ui.button("Select", lambda k=key: self._set_perf_profile(k)),
             ]))
-        return self._rows_screen(ui, "Система", [
-            ("sw", "glass_logs", "Окно логов", "Стеклянная панель с логами плагина и кнопка «Копировать»", True),
+        return self._rows_screen(ui, "System", [
+            ("sw", "glass_logs", "Log overlay", "Glass panel with plugin logs and Copy button", True),
         ], extra=extra)
 
     def screen_glass_performance(self, ui, api, state):
@@ -1898,13 +1898,13 @@ class GlassBar(BasePlugin):
             items.append(ui.card([
                 ui.text(title, "titleSmall", W),
                 ui.text(p["subtitle"], "bodySmall", W2),
-                ui.button("Выбрать", self._profile_cb(key)),
+                ui.button("Select", self._profile_cb(key)),
             ]))
         return ui.scaffold(
-            title="Профиль производительности",
+            title="Performance profile",
             content=ui.lazy_column([
-                ui.text("Профиль влияет на частоту PixelCopy, размер буферов и силу размытия.", "bodyMedium", W2),
-                ui.text("Текущий режим: " + self.PERF_PROFILES[self.perf_profile]["title"], "titleSmall", W),
+                ui.text("Controls PixelCopy rate, buffer size, and blur strength.", "bodyMedium", W2),
+                ui.text("Current mode: " + self.PERF_PROFILES[self.perf_profile]["title"], "titleSmall", W),
                 *items,
                 ui.spacer(80),
             ], 16, 12))
@@ -1919,40 +1919,40 @@ class GlassBar(BasePlugin):
         W2 = "#CCFFFFFF"
 
         def sl(label, key, val, lo, hi, steps):
-            # свой белый заголовок: у встроенного заголовка слайдера цвет не задаётся
+            # custom white title: built-in slider title color cannot be set
             return ui.column([
                 ui.text(label + ": " + str(int(val)), "titleSmall", W),
                 ui.slider(val, self._slider_cb(key), lo, hi, "", steps),
             ], 0, 2)
 
         return ui.scaffold(
-            title="Настройки панели",
+            title="Bar settings",
             content=ui.lazy_column([
                 ui.column([
-                    ui.text("Эффект стекла", "titleSmall", W),
-                    ui.text("Выключите, чтобы вернуть обычную панель", "bodySmall", W2),
+                    ui.text("Glass effect", "titleSmall", W),
+                    ui.text("Turn off to restore the standard bar", "bodySmall", W2),
                     ui.switch(bool(self.get_setting("glass_enabled", True)), self._enabled_cb, "", ""),
                 ], 0, 2),
-                sl("Свечение", "glass_glow_amt", self.glow_amt, 0, 100, 19),
-                sl("Тема: 0 Классика · 1 Неон · 2 Фиолет · 3 Белый", "glass_theme", float(self.theme), 0, 3, 2),
-                sl("Сила реверберации (преломление)", "glass_refr_amt", self.refr_amt, 0, 150, 14),
-                sl("Ширина кромки искажения", "glass_edge_amt", self.edge_amt, 30, 300, 26),
-                sl("Радужная кайма", "glass_disp_amt", self.disp_amt, 0, 300, 29),
-                sl("Затемнение панели", "glass_tint_amt", self.tint_amt, 0, 200, 19),
-                sl("Размытие фона", "glass_blur_amt", self.blur_amt, 0, 300, 29),
-                sl("Матирование Frosted Glass", "glass_frost_amt", self.frost_amt, 0, 100, 20),
-                sl("Микрозерно матового стекла", "glass_grain_amt", self.grain_amt, 0, 100, 20),
-                sl("Желейность", "glass_jelly_amt", self.jelly_amt, 0, 200, 19),
-                ui.text("Производительность", "titleMedium", W),
-                sl("Масштаб рендера, % (меньше — быстрее)", "glass_scale_amt", self.scale_amt, 25, 100, 14),
-                sl("Обновление фона, Гц (в покое)", "glass_fps_amt", self.fps_amt, 10, 120, 10),
-                ui.button("Сбросить по умолчанию", self._reset_cb),
-                ui.text("Панель внизу — живой пример: она меняется вместе со слайдерами.", "bodySmall", W2),
+                sl("Glow", "glass_glow_amt", self.glow_amt, 0, 100, 19),
+                sl("Theme: 0 Classic · 1 Neon · 2 Purple · 3 White", "glass_theme", float(self.theme), 0, 3, 2),
+                sl("Refraction strength", "glass_refr_amt", self.refr_amt, 0, 150, 14),
+                sl("Distortion rim width", "glass_edge_amt", self.edge_amt, 30, 300, 26),
+                sl("Chromatic dispersion", "glass_disp_amt", self.disp_amt, 0, 300, 29),
+                sl("Bar tint", "glass_tint_amt", self.tint_amt, 0, 200, 19),
+                sl("Background blur", "glass_blur_amt", self.blur_amt, 0, 300, 29),
+                sl("Frosted Glass amount", "glass_frost_amt", self.frost_amt, 0, 100, 20),
+                sl("Frosted glass micrograin", "glass_grain_amt", self.grain_amt, 0, 100, 20),
+                sl("Jelly factor", "glass_jelly_amt", self.jelly_amt, 0, 200, 19),
+                ui.text("Performance", "titleMedium", W),
+                sl("Render scale, % (lower = faster)", "glass_scale_amt", self.scale_amt, 25, 100, 14),
+                sl("Background refresh, Hz (idle)", "glass_fps_amt", self.fps_amt, 10, 120, 10),
+                ui.button("Reset to defaults", self._reset_cb),
+                ui.text("The bar below is a live preview that updates with the sliders.", "bodySmall", W2),
                 ui.spacer(120),
             ], 16, 12))
 
     def _render_icons(self, sel_idx):
-        # Иконки и подписи рисуем в bitmap размером с окно и отдаём шейдеру как второй вход.
+        # Draw icons and labels into a window-sized bitmap and pass to shader as input 2.
         if not self.sh or self.shader is None:
             return
         try:
@@ -2015,7 +2015,7 @@ class GlassBar(BasePlugin):
             cy = self.bub_top + self.bub_h / 2.0
             g = max(0.0, min(1.0, self.infl * 1.3))
             if self.preview:
-                g = 1.0  # в примере линза всегда стеклянная
+                g = 1.0  # lens is always glass in preview
             jelly_mode = bool(self.get_setting("glass_anim_jelly", True))
             if jelly_mode:
                 rest_w = self.tw - dp(6)
@@ -2023,8 +2023,8 @@ class GlassBar(BasePlugin):
                 hw = (rest_w + (self.bub_w - rest_w) * g) * self.cur_sx / 2.0
                 hh = (rest_h + (self.bub_h - rest_h) * g) * self.cur_sy / 2.0
             else:
-                # Сохраняем исходный размер линзы в спокойном состоянии;
-                # при касании и движении её ширина и высота не меняются.
+                # Keep resting lens size;
+                # width and height stay fixed during touch and drag.
                 hw = (self.tw - dp(6)) / 2.0
                 hh = (self.bub_h - dp(22)) / 2.0
             v = max(-1.0, min(1.0, self.sv / (self.tw * 8.0))) if self.tw else 0.0
@@ -2035,7 +2035,7 @@ class GlassBar(BasePlugin):
                    round(g, 3), round(v, 3), round(touch_x_, 1),
                    round(touch_y_, 1), round(touch_s_, 3))
             if key == self.last_push and not force:
-                return  # ничего не изменилось — не пересоздаём эффект
+                return  # nothing changed: skip recreating effect
             self.last_push = key
             sh.setFloatUniform("bub", float(cx), float(cy), float(hw), float(hh))
             sh.setFloatUniform("infl", float(g))
@@ -2073,8 +2073,8 @@ class GlassBar(BasePlugin):
         self.anim = anim
 
     def _on_touch(self, e):
-        # Нажатие: линза надувается под пальцем. Движение: линза следует за пальцем
-        # (через пружину). Отпускание: выбирается вкладка под пальцем.
+        # Down: lens inflates under finger. Move: lens follows finger
+        # (via spring). Up: selects tab under finger.
         try:
             if self.row is None or self.bub is None:
                 return False
@@ -2092,7 +2092,7 @@ class GlassBar(BasePlugin):
                 self.drag_nav_idx = None
                 self.hover = self._idx_at(x)
                 try:
-                    # не даём родителю/хосту перехватить жест, пока палец ведёт линзу
+                    # prevent parent/host from intercepting gesture while dragging lens
                     p_ = self.row.getParent()
                     if p_ is not None:
                         p_.requestDisallowInterceptTouchEvent(True)
@@ -2114,7 +2114,7 @@ class GlassBar(BasePlugin):
                 self._push()
                 if not self.dragging and abs(x - self.down_x) > self.dp(6):
                     self.dragging = True
-                    self._log("drag: старт x=" + str(int(x)) + " (из " + str(int(self.down_x)) + ")")
+                    self._log("drag: start x=" + str(int(x)) + " (from " + str(int(self.down_x)) + ")")
                     self._ensure_spring()
                 if self.dragging:
                     lo = self.pad - self.dp(4)
@@ -2123,7 +2123,7 @@ class GlassBar(BasePlugin):
                     self.bub_target = float(max(lo, min(hi, lx)))
                     self._ensure_spring()
                     if self.anim is None:
-                        # аниматор недоступен (например, «Уменьшить движение»): двигаем линзу напрямую
+                        # animator unavailable (e.g. Reduce motion): move lens directly
                         self._set_lens(self.bub_target, 1.0, 1.0)
                     idx = self._idx_at(x)
                     if idx != self.hover:
@@ -2131,7 +2131,7 @@ class GlassBar(BasePlugin):
                         self._fill_tabs(idx, move=False)
                         if idx != self._sel_index() and idx != getattr(self, "drag_nav_idx", None):
                             self.drag_nav_idx = idx
-                            self._log("drag: переход на вкладку " + str(idx))
+                            self._log("drag: switch to tab " + str(idx))
                             self._go(idx)
                 return True
             if act == 1 or act == 3:
@@ -2143,8 +2143,8 @@ class GlassBar(BasePlugin):
                 self.hover = None
                 if self.touch_strength > 0.0:
                     self._ensure_spring()
-                # Некоторые устройства (жесты навигации у нижнего края, оверлеи) присылают
-                # ACTION_CANCEL вместо ACTION_UP. Если палец почти не сдвинулся, это тап.
+                # Some devices (edge nav gestures, overlays) send
+                # ACTION_CANCEL instead of ACTION_UP. Treat tiny movement as a tap.
                 tap_cancel = (act == 3 and not was_drag
                               and abs(x - self.down_x) < self.dp(10)
                               and abs(y - self.down_y) < self.dp(10))
@@ -2165,7 +2165,7 @@ class GlassBar(BasePlugin):
             self._fail(ex)
             return False
 
-    # ------------------------------------------------------------------ окно логов
+    # ------------------------------------------------------------------ log overlay
     def _log(self, msg):
         try:
             t = time.time()
@@ -2181,11 +2181,11 @@ class GlassBar(BasePlugin):
         try:
             from java import jclass
             B = jclass("android.os.Build")
-            self._log("устройство: " + str(B.MANUFACTURER) + " " + str(B.MODEL) + ", Android "
+            self._log("device: " + str(B.MANUFACTURER) + " " + str(B.MODEL) + ", Android "
                       + str(jclass("android.os.Build$VERSION").RELEASE) + " (SDK "
                       + str(jclass("android.os.Build$VERSION").SDK_INT) + ")")
         except Exception as e:
-            self._log("устройство: не удалось получить (" + str(e)[:80] + ")")
+            self._log("device: failed to read (" + str(e)[:80] + ")")
 
     def _request_copy(self, key, window, rect, bmp):
         from java import jclass
@@ -2237,24 +2237,24 @@ class GlassBar(BasePlugin):
 
     def _copy_logs(self):
         try:
-            head = "Glass Bar " + str(globals().get("__version__", "?")) + " — логи (" + str(len(self.logs)) + " строк)\n"
+            head = "Glass Bar " + str(globals().get("__version__", "?")) + " — logs (" + str(len(self.logs)) + " lines)\n"
             ok = self.api.getAndroid().clipboardSet(head + "\n".join(self.logs))
-            self._log("логи скопированы" if ok else "WARN clipboardSet вернул false")
-            self.toast("Логи скопированы (" + str(len(self.logs)) + ")" if ok else "GlassBar: не удалось скопировать логи")
+            self._log("logs copied" if ok else "WARN clipboardSet returned false")
+            self.toast("Logs copied (" + str(len(self.logs)) + ")" if ok else "GlassBar: failed to copy logs")
         except Exception as e:
-            self._log("ERR копирование: " + str(e)[:120])
+            self._log("ERR copy: " + str(e)[:120])
             try:
-                self.toast("GlassBar: не удалось скопировать логи")
+                self.toast("GlassBar: failed to copy logs")
             except Exception:
                 pass
 
     def _clear_logs(self):
         self.logs = []
-        self._log("логи очищены")
+        self._log("logs cleared")
 
     def _hide_logs(self):
         self.set_setting("glass_logs", False)
-        self._log("окно логов скрыто (включить: Настройки → Glass Bar → Окно логов)")
+        self._log("log overlay hidden (enable: Settings -> Glass Bar -> Log overlay)")
         self._sync_log()
 
     def _setup_log(self, act, w, base):
@@ -2318,7 +2318,7 @@ class GlassBar(BasePlugin):
         head.setOrientation(0)
         head.setGravity(16)
         title = TextView(act)
-        title.setText("Логи")
+        title.setText("Logs")
         title.setTextColor(argb(0xFFFFFFFF))
         title.setTextSize(11.0)
         title.setTypeface(Typeface.DEFAULT_BOLD)
@@ -2345,8 +2345,8 @@ class GlassBar(BasePlugin):
             lp.leftMargin = dp(4)
             head.addView(b, lp)
 
-        mk_btn("Копировать", self._copy_logs)
-        mk_btn("Очистить", self._clear_logs)
+        mk_btn("Copy", self._copy_logs)
+        mk_btn("Clear", self._clear_logs)
         mk_btn("✕", self._hide_logs)
         col.addView(head, LLP(-1, -2))
 
@@ -2364,7 +2364,7 @@ class GlassBar(BasePlugin):
         win = dlg.getWindow()
         win.setBackgroundDrawable(ColorDrawable(0))
         win.clearFlags(2)
-        win.addFlags(8 | 32)  # NOT_FOCUSABLE | NOT_TOUCH_MODAL: кнопки нажимаются, остальное пропускает касания
+        win.addFlags(8 | 32)  # NOT_FOCUSABLE | NOT_TOUCH_MODAL: buttons work, rest passes through
         win.setLayout(pw, ph)
         win.setGravity(80 | 1)
         lp = win.getAttributes()
@@ -2413,7 +2413,7 @@ class GlassBar(BasePlugin):
         tv = lw["tv"]
         sv = lw["sv"]
         tv.setText("\n".join(self.logs[-120:]))
-        lw["title"].setText("Логи · " + str(len(self.logs)))
+        lw["title"].setText("Logs · " + str(len(self.logs)))
         self._post(lambda: sv.scrollTo(0, int(tv.getHeight())), 0)
 
     def _capture_log(self):
@@ -2454,11 +2454,11 @@ class GlassBar(BasePlugin):
         self._request_copy("log", self.act.getWindow(), jclass("android.graphics.Rect")(l, t, r, b), bufs[pidx])
 
     def _go(self, idx):
-        # Переход на вкладку. Если хост не прислал on_navigation в течение ~1 с,
-        # _tick покажет тост с маршрутом, чтобы можно было понять причину.
+        # Switch tab. If host does not send on_navigation within ~1s,
+        # _tick shows a toast with route to help diagnose.
         route = TABS[idx][0]
         changed = idx != self._sel_index()
-        self._log("navigate_app('" + route + "') из " + str(self.route or "-") + (" (та же вкладка)" if not changed else ""))
+        self._log("navigate_app('" + route + "') from " + str(self.route or "-") + (" (same tab)" if not changed else ""))
         self.last_nav_call = time.time()
         self.navigate_app(route)
         self.nav_pending = (route, time.time(), 0) if changed else None
@@ -2545,7 +2545,7 @@ class GlassBar(BasePlugin):
             except Exception:
                 pass
 
-    # ------------------------------------------------------------------ блюр
+    # ------------------------------------------------------------------ blur
     def _tick(self):
         if not self.alive or not self.tick_running:
             return
@@ -2553,12 +2553,12 @@ class GlassBar(BasePlugin):
             try:
                 self._spring_step(0.0)
             except Exception as sx_:
-                self._log("ERR линза (кадр): " + type(sx_).__name__ + ": " + str(sx_)[:120])
+                self._log("ERR lens (frame): " + type(sx_).__name__ + ": " + str(sx_)[:120])
         try:
             if (not self.native_ok and not self.err and not self.err_shown
                     and self.get_setting("glass_enabled", True) and time.time() - self.t0 > 5.0):
                 self.err_shown = True
-                self.err = "[" + str(self.stage) + "] настройка не завершилась"
+                self.err = "[" + str(self.stage) + "] setup did not complete"
                 self.refresh()
         except Exception:
             pass
@@ -2570,18 +2570,18 @@ class GlassBar(BasePlugin):
                 except Exception:
                     focus = "?"
                 if pend[2] < 1:
-                    # хост мог проглотить первый вызов: повторяем один раз (если переход всё же случился,
-                    # on_navigation уже сбросил ожидание и сюда мы не попадём)
-                    self._log("WARN нет подтверждения за 1 с, повтор navigate_app('" + pend[0]
+                    # host may drop first call: retry once (if navigation happened,
+                    # on_navigation already cleared pending and we never reach here)
+                    self._log("WARN no confirmation after 1s, retrying navigate_app('" + pend[0]
                               + "') route=" + str(self.route) + " focus=" + focus)
                     self.nav_pending = (pend[0], time.time(), 1)
                     self.last_nav_call = time.time()
                     self.navigate_app(pend[0])
                 else:
                     self.nav_pending = None
-                    self._log("WARN переход на " + pend[0] + " не подтверждён и после повтора, route="
+                    self._log("WARN switch to " + pend[0] + " unconfirmed after retry, route="
                               + str(self.route) + " focus=" + focus)
-                    self.toast("GlassBar: переход на «" + pend[0] + "» не произошёл (route=" + str(self.route) + ")")
+                    self.toast("GlassBar: switch to " + pend[0] + " did not happen (route=" + str(self.route) + ")")
         except Exception:
             pass
         try:
@@ -2596,7 +2596,7 @@ class GlassBar(BasePlugin):
             self.busy["log"] = False
             if not self.log_err_once:
                 self.log_err_once = True
-                self._log("ERR tick панели логов: " + type(lex).__name__ + ": " + str(lex)[:160])
+                self._log("ERR log panel tick: " + type(lex).__name__ + ": " + str(lex)[:160])
         try:
             if self.dlg is not None:
                 self._check_geometry()
@@ -2627,10 +2627,10 @@ class GlassBar(BasePlugin):
             pass
 
     def _check_geometry(self):
-        # Activity может изменить размер без пересоздания плагина: поворот,
-        # split-screen, свободное окно или появление системной навигации.
-        # Основное окно панели нельзя надёжно растянуть на месте, поэтому при
-        # устойчивом изменении геометрии пересобираем его целиком.
+        # Activity can resize without recreating plugin: rotation,
+        # split-screen, freeform window, or system nav bar change.
+        # Main bar window cannot be reliably resized in place, so rebuild
+        # it on sustained geometry changes.
         if self.act is None or self.dlg is None or self.geom_pending:
             return
         try:
@@ -2659,13 +2659,13 @@ class GlassBar(BasePlugin):
             self.geom_last = now
             self.geom_sig = sig
             self.geom_pending = True
-            self._log("геометрия Activity изменилась: " + str(old) + " → " + str(sig) + "; пересборка")
+            self._log("Activity geometry changed: " + str(old) + " → " + str(sig) + "; rebuilding")
             self._post(self._setup, 0)
         except Exception as e:
-            self._log("ERR проверка геометрии: " + type(e).__name__ + ": " + str(e)[:120])
+            self._log("ERR geometry check: " + type(e).__name__ + ": " + str(e)[:120])
 
     def _adjust_position(self):
-        # Если окно оказалось под системной навигацией, поднимаем его.
+        # If window ended up under system navigation bar, raise it.
         if self.adjusted >= 3 or self.root is None or self.root.getWidth() <= 0:
             return
         from java import jarray, jint
@@ -2705,7 +2705,7 @@ class GlassBar(BasePlugin):
         win = d.getWindow()
         win.setBackgroundDrawable(ColorDrawable(0))
         win.clearFlags(2)
-        win.addFlags(8 | 16 | 32 | 256 | 512)  # не фокусируется, не ловит касания, поверх всего экрана
+        win.addFlags(8 | 16 | 32 | 256 | 512)  # non-focusable, non-touchable, fullscreen overlay
         win.setLayout(w, h)
         win.setGravity(51)  # TOP | LEFT
         lp = win.getAttributes()
@@ -2724,9 +2724,9 @@ class GlassBar(BasePlugin):
                 "probe_at": None, "probe_n": 0}
 
     def _setup_ovs(self, act):
-        # Стеклянные накладки поверх родных элементов (положение — доля ширины экрана, как в Dolphy)
+        # Glass overlays over native elements (positions as screen-width fractions)
         self.fx_on = bool(self.get_setting("glass_fx", True)) and not self.get_setting("glass_reduce_motion", False)
-        self._log("анимация верхних элементов: " + ("вкл" if self.fx_on else "выкл"))
+        self._log("top overlay animation: " + ("on" if self.fx_on else "off"))
         if not self.sh:
             return
         dp = self.dp
@@ -2742,7 +2742,7 @@ class GlassBar(BasePlugin):
                 self.ovs["ttl"] = self._mk_ov(act, AGSL_TTL, 0.5 * W - tw_ / 2.0, 0.164 * W - th_ / 2.0, tw_, th_)
         except Exception as e:
             try:
-                self.toast("GlassBar накладки: " + str(e)[:100])
+                self.toast("GlassBar overlays: " + str(e)[:100])
             except Exception:
                 pass
 
@@ -2754,7 +2754,7 @@ class GlassBar(BasePlugin):
         win.setAttributes(lp)
 
     def _ttl_fixed(self, o):
-        # страница «Плагины»: капсула заголовка сразу фиксированного размера (35% ширины), по центру, без подгонки
+        # Plugins page: fixed-width title capsule (35% width), centered, no auto-fit
         W = float(self.act.getWindow().getDecorView().getWidth()) or float(self.act.getResources().getDisplayMetrics().widthPixels)
         tw = 0.35 * W
         tx = W / 2.0 - tw / 2.0
@@ -2773,7 +2773,7 @@ class GlassBar(BasePlugin):
             lp.width = nw
             o["root"].setLayoutParams(lp)
             o["sh"].setFloatUniform("res", float(nw), float(o["h"]))
-            # Создаём RenderEffect только при первом вызове или после пересоздания шейдера
+            # Create RenderEffect only on first call or after shader recreation
         if o.get("effect") is None:
             o["effect"] = self.RE.createRuntimeShaderEffect(o["sh"], "content")
             o["iv"].setRenderEffect(o["effect"])
@@ -2794,7 +2794,7 @@ class GlassBar(BasePlugin):
             o["probe_at"] = now + 0.1
             self._ov_x(o)
             return
-        o["off"] = -float(o["x"] + o["w"])  # старт за левым краем экрана
+        o["off"] = -float(o["x"] + o["w"])  # start off-screen left
         o["v"] = 0.0
         o["anim"] = True
         o["p"] = 0.0
@@ -2805,7 +2805,7 @@ class GlassBar(BasePlugin):
         self._ov_x(o)
 
     def _anim_ovs(self):
-        # пружина с лёгким перелётом: накладки выезжают слева направо
+        # spring with light overshoot: overlays slide in left-to-right
         now = time.time()
         for o in self.ovs.values():
             if not o.get("anim") or now < o["t0"]:
@@ -2830,8 +2830,8 @@ class GlassBar(BasePlugin):
             self._ov_x(o)
 
     def _fx_ov(self, o, now):
-        # Желейная анимация верхних накладок: сплющивание от скорости, наклон,
-        # «шлепок» при остановке (пружина масштаба).
+        # Jelly animation for top overlays: velocity squash, tilt,
+        # settle bounce (scale spring).
         if not o["shown"]:
             return
         iv = o["iv"]
@@ -2877,10 +2877,10 @@ class GlassBar(BasePlugin):
             iv.setScaleY(float(sy))
             iv.setRotation(float(rot))
 
-    # --- подгонка ширины капсулы заголовка под текст ---------------------------------
-    # Текст заголовка рисует хост, его ширину плагин не знает. Поэтому после выезда капсулы
-    # снимаем полосу экрана на уровне заголовка (окна плагина в PixelCopy окна Activity не попадают),
-    # находим светлые пиксели текста и растягиваем/сжимаем капсулу по найденным границам.
+    # --- fit title capsule width to text ---------------------------------------
+    # Host draws the title text, so plugin cannot measure it directly. After the capsule slides in,
+    # capture a strip at title height (plugin windows are excluded from Activity PixelCopy),
+    # find bright text pixels, and expand/shrink the capsule to match detected bounds.
     def _title_probe(self, o, now):
         if self._is_pm():
             if o.get("tw") is None or abs(o["w"] - o["tw"]) > 1.0:
@@ -2892,7 +2892,7 @@ class GlassBar(BasePlugin):
             return
         n = int(o.get("probe_n", 0))
         o["probe_n"] = n + 1
-        o["probe_at"] = (now + 0.7) if n < 2 else None  # три замера: 0.4, 1.1 и 1.8 с после выезда
+        o["probe_at"] = (now + 0.7) if n < 2 else None  # three probes: 0.4, 1.1, 1.8s after enter
         from java import jclass, jarray, jint
         decor = self.act.getWindow().getDecorView()
         dloc = jarray(jint)([0, 0])
@@ -2923,7 +2923,7 @@ class GlassBar(BasePlugin):
             bmp.getPixels(arr, 0, w, 0, 0, w, h)
             vals = list(arr)
             bmp.recycle()
-            x0 = int(0.14 * w)       # правее кнопки «назад»
+            x0 = int(0.14 * w)       # right of back button
             x1 = w - int(0.03 * w)
             cols = [0] * w
             for y in range(h):
@@ -2934,7 +2934,7 @@ class GlassBar(BasePlugin):
                         cols[x] += 1
             hits = [x for x in range(x0, x1) if cols[x] >= 2]
             if not hits:
-                self._log("заголовок: текст не найден, ширина капсулы не меняется")
+                self._log("title: text not found, capsule width unchanged")
                 return
             clusters = []
             start = prev = hits[0]
@@ -2954,14 +2954,14 @@ class GlassBar(BasePlugin):
             win_w = max(float(dp(130)), min(win_w, float(self.probe_dw - dp(12))))
             cx = max(win_w / 2.0 + dp(6), min(text_cx, self.probe_dw - win_w / 2.0 - dp(6)))
             if "plugin" in str(self.route).lower():
-                # страница «Плагины»: капсула всегда фиксированного размера по центру
+                # Plugins page: fixed-size centered capsule
                 win_w = 0.35 * float(self.probe_dw)
                 cx = float(self.probe_dw) / 2.0
             o["tw"] = float(win_w)
             o["tx"] = float(cx - win_w / 2.0)
-            self._log("заголовок: текст " + str(int(text_w)) + " px, капсула " + str(int(win_w)) + " px")
+            self._log("title: text " + str(int(text_w)) + " px, capsule " + str(int(win_w)) + " px")
         except Exception as e:
-            self._log("ERR подгонка заголовка: " + type(e).__name__ + ": " + str(e)[:120])
+            self._log("ERR title fit: " + type(e).__name__ + ": " + str(e)[:120])
 
     def _title_fit(self, o, now):
         if not o["shown"]:
@@ -3010,12 +3010,12 @@ class GlassBar(BasePlugin):
                 except Exception as ex:
                     o["tw"] = None
                     o["probe_at"] = None
-                    self._log("ERR подгонка заголовка отключена: " + type(ex).__name__ + ": " + str(ex)[:140])
+                    self._log("ERR title fit disabled: " + type(ex).__name__ + ": " + str(ex)[:140])
             try:
                 self._fx_ov(o, now)
             except Exception as ex:
                 self.fx_on = False
-                self._log("ERR анимация верхних элементов отключена: " + type(ex).__name__ + ": " + str(ex)[:140])
+                self._log("ERR top overlay animation disabled: " + type(ex).__name__ + ": " + str(ex)[:140])
 
     # One entrance gesture for the five Plugin Manager capsules. These are
     # visual transforms only: no synthetic clicks or navigation callbacks.
@@ -3153,7 +3153,7 @@ class GlassBar(BasePlugin):
             bufs = [Bitmap.createBitmap(bw, bh, Cfg.ARGB_8888), Bitmap.createBitmap(bw, bh, Cfg.ARGB_8888)]
             self.bufs = bufs
             self.cur_idx = -1
-        idx = 1 if self.cur_idx == 0 else 0  # пишем в буфер, который сейчас не показывается
+        idx = 1 if self.cur_idx == 0 else 0  # draw into currently hidden buffer
         self.pend_idx = idx
         self.pending["glass"] = bufs[idx]
         self.busy["glass"] = True
@@ -3180,7 +3180,7 @@ class GlassBar(BasePlugin):
         dloc = jarray(jint)([0, 0])
         view.getLocationOnScreen(loc)
         decor.getLocationOnScreen(dloc)
-        # учитываем масштаб линзы во время анимации
+        # account for lens scale during animation
         vw = int(view.getWidth() * float(view.getScaleX()))
         vh = int(view.getHeight() * float(view.getScaleY()))
         l = int(loc[0] - dloc[0]) + ix
@@ -3263,7 +3263,7 @@ class GlassBar(BasePlugin):
             w = int(bmp.getWidth())
             h = int(bmp.getHeight())
             b = bmp
-            # Уменьшаем только до нужной детализации, освобождая промежуточные bitmap.
+            # Downscale only to needed detail, recycling intermediate bitmaps.
             while w > stop_w:
                 nw = max(stop_w, w // 2)
                 nh = max(5, h // 2)
@@ -3286,12 +3286,12 @@ class GlassBar(BasePlugin):
             except Exception:
                 pass
 
-    # ------------------------------------------------------------------ стекло на экране Bluetooth
-    # Переключатель All/BLE/Advert закрыт целиком стеклянным окном (оно ловит касания и передаёт их хосту);
-    # остальные элементы получают накладки-окна, которые рисуют кромку стекла (преломление, радужная кайма,
-    # блик, жёлоб) и лёгкую вуаль, середина остаётся живым интерфейсом хоста. Положение задано по
-    # скриншоту (доли ширины экрана), плюс калибровка сдвигом в настройках. Секция All/BLE/Advert
-    # определяется по яркости переключателя на снимке окна, а не по недокументированным событиям.
+    # ------------------------------------------------------------------ Bluetooth screen glass
+    # All/BLE/Advert switcher is covered by a full glass window (catches touches and forwards them to host);
+    # other elements use overlay windows drawing glass rims (refraction, rainbow fringe,
+    # sheen, trough) and a light veil while leaving host UI live in the center. Positions come from
+    # screenshot width fractions plus offset calibration in settings. All/BLE/Advert section is
+    # detected by switcher brightness in window snapshot instead of undocumented events.
     def _fval(self, key, default):
         try:
             return float(self.get_setting(key, default))
@@ -3305,16 +3305,16 @@ class GlassBar(BasePlugin):
         return r in ("", "bluetooth")
 
     def _scr_route_ok(self):
-        # маршрут ещё не известен (после возврата в приложение) — показываем, как на Bluetooth
+        # route not yet known (after returning to app): show like on Bluetooth
         r = self.route.lower()
         return r in ("", "bluetooth", "plugin_manager")
 
     def _pm_box(self, x0, y0, x1, y1, spm, pad):
-        # кнопки шапки «Плагины» привязаны к ширине экрана так же, как заголовок:
-        # центр — доля ширины по X и доля ширины по Y, диаметр — доля ширины
+        # Plugins header buttons anchored to screen width like the title:
+        # center = width fraction X and Y, diameter = width fraction
         W = spm * SCR_PM_REF_W
         cx = (x0 + x1) / 2.0 / SCR_PM_REF_W * W
-        cy = 0.164 * W  # та же высота, что у заголовка «Плагины»
+        cy = 0.164 * W  # same height as Plugins title
         D = (x1 - x0) / SCR_PM_REF_W * W
         return (cx - D / 2.0 - pad, cy - D / 2.0 - pad, D + 2 * pad, D + 2 * pad, D / 2.0)
 
@@ -3335,10 +3335,10 @@ class GlassBar(BasePlugin):
             inset = float(ins.getSystemWindowInsetBottom())
         origin_y = float(dloc[1])
         base = origin_y + dh - inset
-        # Эталонный скриншот задаёт координаты по ширине, но высота рабочей
-        # области у разных телефонов и режимов навигации отличается. Подгоняем
-        # вертикальный масштаб по фактической области Activity и ограничиваем
-        # коррекцию, чтобы ошибочный inset не растянул интерфейс чрезмерно.
+        # Reference screenshot defines width-relative coords, but content
+        # height differs across phones and nav modes. Scale vertically to
+        # actual Activity area and clamp correction so a bad inset cannot over-stretch.
+        # correction so an erroneous inset cannot over-stretch the UI.
         Sy = S
         if bool(self.get_setting("glass_scr_auto_cal", False)):
             expected_h = max(1.0, SCR_REF_BOTTOM * S)
@@ -3355,7 +3355,7 @@ class GlassBar(BasePlugin):
         return S, base, inset
 
     def _probe_ui(self, act):
-        # Диагностика: что плагин видит в интерфейсе Dolphy (ничего не меняет на экране)
+        # Diagnostics: what the plugin sees in Dolphy UI (changes nothing on screen)
         if getattr(self, "_probe_done", False):
             return
         from java import jclass
@@ -3386,11 +3386,11 @@ class GlassBar(BasePlugin):
                         stack.append((v.getChildAt(i), d + 1))
                 except Exception:
                     pass
-        self._log("probe: " + str(counts) + " тексты: " + ", ".join(texts))
+        self._log("probe: " + str(counts) + " texts: " + ", ".join(texts))
         self._probe_done = True
 
     def _seg_labels(self, o, S):
-        # Подписи секций рисуем в bitmap размером с окно и отдаём шейдеру вторым входом
+        # Draw section labels into a window-sized bitmap as shader input 2
         from java import jclass, jint
         Bitmap = jclass("android.graphics.Bitmap")
         Cfg = jclass("android.graphics.Bitmap$Config")
@@ -3424,11 +3424,11 @@ class GlassBar(BasePlugin):
         try:
             self._scr_fwd(o, ev)
         except Exception as e:
-            self._log("ERR передача касания: " + type(e).__name__ + ": " + str(e)[:120])
+            self._log("ERR touch forward: " + type(e).__name__ + ": " + str(e)[:120])
         return True
 
     def _scr_fwd(self, o, ev, action=None):
-        # передаём родному интерфейсу копию касания (координаты окна → координаты Activity)
+        # forward a copy of touch event to native UI (window coords -> Activity coords)
         from java import jclass, jarray, jint
         decor = self.act.getWindow().getDecorView()
         dloc = jarray(jint)([0, 0])
@@ -3441,7 +3441,7 @@ class GlassBar(BasePlugin):
         cp.recycle()
 
     def _scr_tap_host(self, o, ev, idx):
-        # после перетаскивания «нажимаем» центр нужной секции родного переключателя
+        # after drag, tap the center of target native switcher section
         from java import jclass, jarray, jint
         decor = self.act.getWindow().getDecorView()
         dloc = jarray(jint)([0, 0])
@@ -3519,7 +3519,7 @@ class GlassBar(BasePlugin):
                     self.scr_lt = self._scr_lens_x(self.scr_sel if self.scr_sel is not None else 0)
         except Exception as e:
             self.scr_press = False
-            self._log("ERR касание переключателя: " + type(e).__name__ + ": " + str(e)[:120])
+            self._log("ERR switcher touch: " + type(e).__name__ + ": " + str(e)[:120])
         return True
 
     def _mk_scr(self, act, key, sec, x, y, w, h, rad, band, seed, delay, pad, seg=False, fwd=False):
@@ -3542,7 +3542,7 @@ class GlassBar(BasePlugin):
         win = d.getWindow()
         win.setBackgroundDrawable(ColorDrawable(0))
         win.clearFlags(2)
-        # накладка не ловит касания (16); заменяющий переключатель их ловит и передаёт хосту
+        # overlay ignores touches (16); replacement switcher catches and forwards them
         win.addFlags((8 | 32 | 256 | 512) if (seg or fwd) else (8 | 16 | 32 | 256 | 512))
         win.setLayout(w, h)
         win.setGravity(51)  # TOP | LEFT
@@ -3579,7 +3579,7 @@ class GlassBar(BasePlugin):
              "on": False, "shown": False, "have": False, "vis": 0.0, "intro": 0.0, "introv": 0.0,
              "intro_at": 0.0, "pulse": 0.0, "last": 0.0, "push_t": 0.0, "pk": None, "err": 0,
              "dx": None, "dy": None, "drag": False, "rt": "pm" if fwd else "bt",
-             "effect": None}  # кэш RenderEffect
+             "effect": None}  # RenderEffect cache
         if seg:
             self._seg_labels(o, self.scr_S)
             root.setClickable(True)
@@ -3592,8 +3592,8 @@ class GlassBar(BasePlugin):
 
     def _setup_scr(self, act):
         self.scr = {}
-        # scr_dead НЕ сбрасываем здесь автоматически —
-        # его сбрасывает только явное on_setting_changed при включении glass_scr
+        # Do NOT reset scr_dead automatically here —
+        # only explicit on_setting_changed enabling glass_scr resets it
         self.scr_fails = 0
         self.scr_pause_until = 0.0
         self.scr_miss = 0
@@ -3609,7 +3609,7 @@ class GlassBar(BasePlugin):
         self.scr_infl = 0.0
         self.scr_rl_t = 0.0
         if self.RE is None or not self.get_setting("glass_scr", True):
-            self._log("стекло экрана: выключено" + (" (нужен Android 13+ и AGSL)" if self.RE is None else " в настройках"))
+            self._log("screen glass: disabled" + (" (requires Android 13+ and AGSL)" if self.RE is None else " in settings"))
             return
         S, base, inset = self._scr_layout(act)
         Sy = self.scr_Sy
@@ -3618,8 +3618,8 @@ class GlassBar(BasePlugin):
         dy_top = self._fval("glass_scr_dy_top", 0.0) * dens
         dy_bot = self._fval("glass_scr_dy_bot", 0.0) * dens
         pad = self._pad()
-        self._log("стекло экрана: S=" + str(round(S, 3)) + " Sy=" + str(round(Sy, 3))
-                  + " низ=" + str(int(base)) + " inset=" + str(int(inset))
+        self._log("screen glass: S=" + str(round(S, 3)) + " Sy=" + str(round(Sy, 3))
+                  + " bottom=" + str(int(base)) + " inset=" + str(int(inset))
                   + " dy_top=" + str(int(dy_top)) + " dy_bot=" + str(int(dy_bot)))
         for (key, sec, x0, y0, x1, y1, r, band, seed, delay, bot) in SCR_ELEMS:
             if key == "pill" and not self.get_setting("glass_scr_top", True):
@@ -3630,16 +3630,16 @@ class GlassBar(BasePlugin):
             o = self._mk_scr(act, key, sec, x0 * S - pad + self.scr_origin_x, top - pad, (x1 - x0) * S + 2 * pad,
                              (y1 - y0) * Sy + 2 * pad, r * min(S, Sy), band * dens, seed, delay, pad, key == "pill")
             self.scr[key] = o
-            self._log("  слой " + key + ": x=" + str(o["x"]) + " y=" + str(o["y"]) + " " + str(o["w"]) + "x" + str(o["h"])
-                      + (" (заменяет родной переключатель)" if o["seg"] else ""))
+            self._log("  layer " + key + ": x=" + str(o["x"]) + " y=" + str(o["y"]) + " " + str(o["w"]) + "x" + str(o["h"])
+                      + (" (replaces native switcher)" if o["seg"] else ""))
         spm = S * SCR_REF_W / SCR_PM_REF_W
         for (key, x0, y0, x1, y1, seed, delay) in SCR_PM:
             bx, by, bw, bh, br = self._pm_box(x0, y0, x1, y1, spm, pad)
             o = self._mk_scr(act, key, None, bx, by, bw, bh, br, 4.0 * dens, seed, delay, pad, False, True)
             o["pm_step"] = {"pm_add": 2, "pm_store": 3, "pm_gear": 4}[key]
-            o["kb"] = 0.42  # базовая яркость кругов шапки: спокойнее, без пёстрой каймы
+            o["kb"] = 0.42  # calmer base brightness for header circles without harsh fringe
             self.scr[key] = o
-            self._log("  слой " + key + ": x=" + str(o["x"]) + " y=" + str(o["y"]) + " " + str(o["w"]) + "x" + str(o["h"]))
+            self._log("  layer " + key + ": x=" + str(o["x"]) + " y=" + str(o["y"]) + " " + str(o["w"]) + "x" + str(o["h"]))
         pill = self.scr.get("pill")
         if pill is not None:
             pill["lw"] = (SCR_SEG_X1 - SCR_SEG_X0) / 3.0 * S
@@ -3651,7 +3651,7 @@ class GlassBar(BasePlugin):
         self.scr_lv = 0.0
 
     def _pad(self):
-        # Толщина стеклянной кромки: настройка «Масштаб стекла» (70–130%). Элементы не двигаются.
+        # Glass rim thickness: "Glass scale" setting (70-130%). Elements do not move.
         try:
             k = 1.0
         except Exception:
@@ -3659,17 +3659,17 @@ class GlassBar(BasePlugin):
         return self.dp(12) * k
 
     def _tilt_start(self):
-        # Датчик наклона (акселерометр): сверено с документацией — getAndroid().sensorStart(type, onEvent).
-        # Формат события в документации не описан, поэтому разбираем защитно и пишем первые события в лог.
+        # Tilt sensor (accelerometer): verified with docs - getAndroid().sensorStart(type, onEvent).
+        # Event format is undocumented, so parse defensively and log initial events.
         self._tilt_stop()
         if not self.get_setting("glass_tilt", False):
             return
         try:
             self.tilt_id = self.api.getAndroid().sensorStart(1, self._tilt_cb)
-            self._log("наклон: датчик " + ("включён" if self.tilt_id else "недоступен"))
+            self._log("tilt: sensor " + ("enabled" if self.tilt_id else "unavailable"))
         except Exception as e:
             self.tilt_id = None
-            self._log("ERR датчик наклона: " + type(e).__name__ + ": " + str(e)[:120])
+            self._log("ERR tilt sensor: " + type(e).__name__ + ": " + str(e)[:120])
 
     def _tilt_stop(self):
         sid = self.tilt_id
@@ -3685,7 +3685,7 @@ class GlassBar(BasePlugin):
                 pass
 
     def _tilt_cb(self, ev):
-        # обычный метод вместо lambda: так Dolphy/Chaquopy передаёт callback в Kotlin без ошибки
+        # plain method instead of lambda so Dolphy/Chaquopy passes callback to Kotlin cleanly
         self._tilt_on(ev)
 
     def _tilt_on(self, ev):
@@ -3696,11 +3696,11 @@ class GlassBar(BasePlugin):
             ay = float(vals[1])
         except Exception:
             if self.tilt_n < 3:
-                self._log("наклон: не разобрано событие: " + str(ev)[:160])
+                self._log("tilt: unparsed event: " + str(ev)[:160])
                 self.tilt_n += 1
             return
         if self.tilt_n < 2:
-            self._log("наклон: событие: " + str(ev)[:160])
+            self._log("tilt: event: " + str(ev)[:160])
             self.tilt_n += 1
         self.tilt_tx = max(-1.0, min(1.0, -ax / 9.8))
         self.tilt_ty = max(-1.0, min(1.0, ay / 9.8))
@@ -3712,7 +3712,7 @@ class GlassBar(BasePlugin):
             pass
 
     def _scr_lens_x(self, idx):
-        # левый край линзы в координатах окна переключателя
+        # left edge of lens in switcher window coords
         pill = self.scr.get("pill")
         pad = pill["pad"] if pill is not None else 0
         segw = (SCR_SEG_X1 - SCR_SEG_X0) / 3.0
@@ -3728,8 +3728,8 @@ class GlassBar(BasePlugin):
             win.setAttributes(lp)
 
     def _scr_relayout(self):
-        # Положение стеклянных окон пересчитываем по текущей геометрии декора: после возврата в
-        # приложение (без закрытия) декор и системные отступы могут отличаться от момента сборки.
+        # Recompute glass window positions from current decor geometry: after returning
+        # to app, decor and system insets may differ from initial setup.
         if not self.scr or self.act is None or self.scr_dead:
             return
         from java import jarray, jint
@@ -3766,7 +3766,7 @@ class GlassBar(BasePlugin):
             nx = int(round(x0 * S - pad + float(dloc[0])))
             ny = int(round(top - pad))
             if abs(nx - o["x"]) > 1 or abs(ny - o["y"]) > 1:
-                self._log("стекло: сдвиг «" + key + "» " + str(o["x"]) + "," + str(o["y"]) + " → " + str(nx) + "," + str(ny))
+                self._log("glass: shift " + key + " " + str(o["x"]) + "," + str(o["y"]) + " → " + str(nx) + "," + str(ny))
                 o["x"] = nx
                 o["y"] = ny
                 win = o["dlg"].getWindow()
@@ -3782,9 +3782,9 @@ class GlassBar(BasePlugin):
         self.handler.postDelayed(self.watch_run, 40)
 
     def _scr_watch(self):
-        # Проверка стеклянных окон каждые 5 мс, но только пока открыт экран Bluetooth.
-        # Окно, которое должно быть показано, но не видно, показываем снова; если окон нет — пересобираем
-        # (не чаще раза в секунду).
+        # Check glass windows every 5 ms while Bluetooth screen is open.
+        # Show again if hidden; rebuild if missing (at most once per second).
+        # (at most once per second).
         self.watch_on = False
         if not self.alive or self.handler is None or not self._scr_route_ok():
             return
@@ -3801,15 +3801,15 @@ class GlassBar(BasePlugin):
                                 continue
                             o["dlg"].show()
                             o["have"] = False
-                            self._log("стекло: окно «" + str(o["key"]) + "» восстановлено")
+                            self._log("glass: window " + str(o["key"]) + " restored")
                 elif not self.scr_dead and self.native_ok and self.get_setting("glass_scr", True):
                     now = time.time()
                     if now - self.watch_rb_t > 1.0:
                         self.watch_rb_t = now
-                        self._log("стекло: окон нет, пересборка")
+                        self._log("glass: no windows, rebuilding")
                         self._post(self._setup, 0)
         except Exception as e:
-            self._log("ERR проверка стекла: " + type(e).__name__ + ": " + str(e)[:120])
+            self._log("ERR glass check: " + type(e).__name__ + ": " + str(e)[:120])
         if self.alive and self.handler is not None and self._scr_route_ok():
             self.watch_on = True
             self.handler.postDelayed(self.watch_run, 40)
@@ -3830,20 +3830,20 @@ class GlassBar(BasePlugin):
         if self.scr_fails >= 20:
             self._scr_kill()
             self.scr_dead = True
-            self._log("ERR стекло экрана отключено после 20 сбоев подряд: " + type(e).__name__ + ": " + str(e)[:140])
+            self._log("ERR screen glass disabled after 20 consecutive failures: " + type(e).__name__ + ": " + str(e)[:140])
             try:
-                self.toast("GlassBar: стекло экрана отключено (" + str(e)[:80] + ")")
+                self.toast("GlassBar: screen glass disabled (" + str(e)[:80] + ")")
             except Exception:
                 pass
         else:
-            # окна не трогаем: пауза на 1,5 с, и захват продолжится сам
+            # keep windows intact: pause 1.5s and capture will resume automatically
             self.scr_pause_until = time.time() + 1.5
             if self.scr_fails == 1:
-                self._log("стекло: сбой захвата (" + type(e).__name__ + "), пауза 1.5 с, окна сохранены")
+                self._log("glass: capture failure (" + type(e).__name__ + "), pausing 1.5s, windows kept")
 
     def hook_bluetooth_section_select(self, payload):
-        # Основной источник состояния вкладки. PixelCopy остаётся fallback для
-        # внешних изменений UI и старых сборок хоста.
+        # Primary source of tab state. PixelCopy remains fallback for
+        # external UI changes and older host builds.
         try:
             data = payload
             if isinstance(payload, str):
@@ -3863,9 +3863,9 @@ class GlassBar(BasePlugin):
             self.scr_action_t = time.time()
             if self.scr:
                 self._scr_set_sel(idx)
-            self._log("action: секция Bluetooth → " + SCR_NAMES[idx])
+            self._log("action: Bluetooth section -> " + SCR_NAMES[idx])
         except Exception as e:
-            self._log("ERR action секции Bluetooth: " + type(e).__name__ + ": " + str(e)[:100])
+            self._log("ERR Bluetooth section action: " + type(e).__name__ + ": " + str(e)[:100])
         return None
 
     def _scr_set_sel(self, idx):
@@ -3874,7 +3874,7 @@ class GlassBar(BasePlugin):
         self.scr_opt = None
         if not (self.scr.get("pill") or {}).get("drag"):
             self.scr_lt = self._scr_lens_x(idx)
-        self._log("секция Bluetooth: " + SCR_NAMES[idx])
+        self._log("Bluetooth section: " + SCR_NAMES[idx])
         if self.get_setting("haptic_sections", False):
             self._buzz()
         o = self.scr.get("pill")
@@ -3920,10 +3920,10 @@ class GlassBar(BasePlugin):
             self.scr_cand = best
             self.scr_cand_n = 1
         if o.get("drag"):
-            return  # палец ведёт линзу: снимок хоста не должен её перебивать
+            return  # finger is dragging lens: host snapshot must not override it
         opt = self.scr_opt
         if opt is not None:
-            # ждём переключения: промежуточная подсветка хоста (например, на All) не считается выбором
+            # waiting for switch: intermediate host highlight (e.g. All) is not final
             if best == opt[0]:
                 self.scr_opt = None
                 if best != self.scr_sel:
@@ -3939,7 +3939,7 @@ class GlassBar(BasePlugin):
         if o["key"] == "pill":
             iv = (1.0 / 30.0) if animating else (1.0 / 12.0)
         elif o["rt"] == "pm":
-            iv = 1.0 / 30.0  # кнопки шапки «Плагины»: всегда живые
+            iv = 1.0 / 30.0  # Plugins header buttons: always live
         else:
             iv = (1.0 / 30.0) if animating else (1.0 / 4.0)
         iv = max(iv, 1.0 / max(1.0, self.fps_amt))
@@ -3957,7 +3957,7 @@ class GlassBar(BasePlugin):
         r = l + o["w"]
         b = t + o["h"]
         if l < 0 or t < 0 or r > int(decor.getWidth()) or b > int(decor.getHeight()):
-            return  # окно вышло за экран: снимок исказился бы
+            return  # window went off-screen: snapshot would be distorted
         o["last"] = now
         idx = 1 - o["cur"]
         o["pidx"] = idx
@@ -3982,8 +3982,8 @@ class GlassBar(BasePlugin):
         if o["key"] == "pill":
             self._scr_detect(o, bmp)
 
-    # ------------------------------------------------------------------ журнал анимации
-    # glass_anim.json в приватной папке плагина (создаётся редактором). Дорожки: light, opacity, pulse, rot.
+    # ------------------------------------------------------------------ animation track
+    # glass_anim.json in plugin private folder (created by editor). Tracks: light, opacity, pulse, rot.
     def _anim_load(self):
         self.anim_j = None
         try:
@@ -4002,11 +4002,11 @@ class GlassBar(BasePlugin):
                 dur = 2.0
             self.anim_j = {"dur": dur, "loop": bool(j.get("loop", True)), "tracks": clean}
             self.anim_t0 = time.time()
-            self._log("журнал анимации: " + str(j.get("name", "без имени")) + ", " + str(round(dur, 2))
-                      + " с, дорожек " + str(len(clean)))
+            self._log("animation track: " + str(j.get("name", "unnamed")) + ", " + str(round(dur, 2))
+                      + " s, tracks " + str(len(clean)))
         except Exception as e:
             self.anim_j = None
-            self._log("ERR журнал анимации: " + type(e).__name__ + ": " + str(e)[:140])
+            self._log("ERR animation track: " + type(e).__name__ + ": " + str(e)[:140])
 
     def _ease(self, name, x):
         if name == "in":
@@ -4046,7 +4046,7 @@ class GlassBar(BasePlugin):
         return {k: self._anim_eval(p, t) for k, p in j["tracks"].items()}
 
     def _anim_xform(self, o):
-        # Появление как в версии 25: масштаб 84% → 100% с перелётом.
+        # Enter like v25: scale 84% -> 100% with overshoot.
         x = min(max(o["intro"], 0.0), 1.12)
         sc = 0.84 + 0.16 * x
         px, py, _ = self._pm_press(o, time.time())
@@ -4090,7 +4090,7 @@ class GlassBar(BasePlugin):
             try:
                 self._scr_relayout()
             except Exception as rx:
-                self._log("ERR пересчёт стекла: " + type(rx).__name__ + ": " + str(rx)[:120])
+                self._log("ERR glass recalc: " + type(rx).__name__ + ": " + str(rx)[:120])
         dt = (now - self.scr_tl) if self.scr_tl > 0.0 else 0.0
         self.scr_tl = now
         dt = min(max(dt, 0.0), 0.05)
@@ -4107,7 +4107,7 @@ class GlassBar(BasePlugin):
         self.anim_cur = {} if reduced else self._anim_now()
         opt = self.scr_opt
         if opt is not None and now - opt[1] > 2.5:
-            # хост так и не подтвердил: снимаем ожидание и ставим линзу на фактически выбранную секцию
+            # host never confirmed: clear pending and place lens on actually selected section
             self.scr_opt = None
             if sel is not None and not (self.scr.get("pill") or {}).get("drag"):
                 self.scr_lt = self._scr_lens_x(sel)
@@ -4202,7 +4202,7 @@ class GlassBar(BasePlugin):
                     raise ce
             if o["vis"] < 0.01:
                 continue
-            live = o["rt"] == "pm"  # кнопки шапки «Плагины»: плавно, без округления времени
+            live = o["rt"] == "pm"  # Plugins header buttons: smooth, unrounded time
             tq = round(t, 3) if (animating or live) else round(t, 1)
             pk = (round(o["vis"], 3), round(o["intro"], 3), round(o["pulse"], 3), tq if fx else 0.0)
             pk = pk + tuple(round(x, 2) for x in self.anim_cur.values())
@@ -4216,21 +4216,21 @@ class GlassBar(BasePlugin):
                 o["push_t"] = now
                 self._scr_push(o, t)
 
-    # ------------------------------------------------------------------ штатная панель
+    # ------------------------------------------------------------------ fallback bar
     def screen_bar(self, ui, api, state):
         if self.native_ok and self.get_setting("glass_enabled", True):
             return ui.spacer(height=1)
 
-        # запасной вариант: обычная плавающая панель
+        # fallback: standard floating bar
         def go(route):
             def click():
                 self.navigate_app(route)
             return click
         bar = ui.floating_toolbar([
             ui.toolbar_item("bluetooth", go("bluetooth"), label="Bluetooth"),
-            ui.toolbar_item("extension", go("other"), label="Функции"),
-            ui.toolbar_item("settings", go("settings"), label="Настройки"),
-            ui.toolbar_item("extension", go("plugin_manager"), label="Плагины"),
+            ui.toolbar_item("extension", go("other"), label="Features"),
+            ui.toolbar_item("settings", go("settings"), label="Settings"),
+            ui.toolbar_item("extension", go("plugin_manager"), label="Plugins"),
         ])
         if self.err:
             return ui.column([
