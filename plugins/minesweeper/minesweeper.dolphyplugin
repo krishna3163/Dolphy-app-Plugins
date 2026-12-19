@@ -64,7 +64,7 @@ class Minesweeper(BasePlugin):
         super().__init__()
         self.width = WIDTH
         self.height = 8
-        self.lang = "ru"
+        self.lang = "en"
         self.flag_mode = False
         self.mines = MINE_COUNTS[8]
         self.mine_set = set()
@@ -325,11 +325,11 @@ class Minesweeper(BasePlugin):
             mode_text = self.t("mode_flag") if self.flag_mode else self.t("mode_open")
 
             children = [
-                ui.button("RUSSIAN🇷🇺", self.lang_action("ru"),
-                          style="filled" if self.lang == "ru" else "outlined",
-                          fill_max_width=True),
                 ui.button("ENGLISH🇬🇧/🇺🇲", self.lang_action("en"),
                           style="filled" if self.lang == "en" else "outlined",
+                          fill_max_width=True),
+                ui.button("RUSSIAN🇷🇺", self.lang_action("ru"),
+                          style="filled" if self.lang == "ru" else "outlined",
                           fill_max_width=True),
                 ui.spacer(height=12),
                 ui.text(self.t("heading"), "headlineMedium"),
