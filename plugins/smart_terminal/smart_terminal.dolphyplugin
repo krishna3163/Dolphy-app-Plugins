@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 
+OMNISHIZUKU_PERMISSION = "com.krishna.omnishizuku.permission.API_V23"
 MODES = ["Root", "Shizuku", "Shell"]
 MAX_TERMS = 8
 MAX_OUTPUT = 30000
@@ -163,6 +164,14 @@ class SmartTerminal(BasePlugin):
             self.shizuku_perm = bool(device.shizukuHasPermission())
         except Exception:
             self.shizuku_perm = False
+        if not (self.shizuku_ok and self.shizuku_perm):
+            try:
+                android = self.api.getAndroid()
+                if android and bool(android.hasPermission(OMNISHIZUKU_PERMISSION)):
+                    self.shizuku_ok = True
+                    self.shizuku_perm = True
+            except Exception:
+                pass
         if not (self.shizuku_ok and self.shizuku_perm):
             self.shizuku_root = False
             self.shizuku_checked = False
