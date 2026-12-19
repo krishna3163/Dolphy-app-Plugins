@@ -5,6 +5,7 @@ __author__ = "Dolphy User"
 __icon__ = "rounded:battery_charging_full"
 __description__ = "Spoof the Android BatteryManager service: fake battery percentage, charging status and AC/USB power source via Shizuku (with root fallback). Reset anytime."
 __permissions__ = ["shizuku", "root"]
+OMNISHIZUKU_PERMISSION = "com.krishna.omnishizuku.permission.API_V23"
 
 import json
 
@@ -143,6 +144,13 @@ class FakeBattery(BasePlugin):
             result_text = None
         if not result_text:
             try:
+                android = self.api.getAndroid() if hasattr(self, "api") else None
+                if android and bool(android.hasPermission(OMNISHIZUKU_PERMISSION)):
+                    result_text = self.shizuku(command)
+            except Exception:
+                result_text = None
+        if not result_text:
+            try:
                 result_text = self.root(command)
             except Exception:
                 result_text = None
@@ -166,10 +174,10 @@ class FakeBattery(BasePlugin):
         for cmd in commands:
             res = self.run_command(cmd)
             if res is None:
-                lines.append("FAIL  no Shizuku and no root available")
+                lines.append("FAIL  no Shizuku/OmniShizuku and no root available")
                 lines.append("  > {}".format(cmd))
                 lines.append("")
-                lines.append("Start Shizuku (or grant root) and retry.")
+                lines.append("Start Shizuku/OmniShizuku (or grant root) and retry.")
                 failed = True
                 break
             ok = bool(res.get("ok", False))
@@ -200,8 +208,8 @@ class FakeBattery(BasePlugin):
         lines = ["Restoring real battery level (keeping charging state)...", ""]
         res = self.run_command("dumpsys battery reset")
         if res is None:
-            self.log = "FAIL  no Shizuku and no root available\n\n> dumpsys battery reset\n\nStart Shizuku (or grant root) and retry."
-            self.toast("Need Shizuku or root")
+            self.log = "FAIL  no Shizuku/OmniShizuku and no root available\n\n> dumpsys battery reset\n\nStart Shizuku/OmniShizuku (or grant root) and retry."
+            self.toast("Need Shizuku/OmniShizuku or root")
             self.refresh()
             return
         ok = bool(res.get("ok", False))
@@ -230,7 +238,7 @@ class FakeBattery(BasePlugin):
         for label, cmd in reapply:
             res = self.run_command(cmd)
             if res is None:
-                lines.append("FAIL  no Shizuku and no root available")
+                lines.append("FAIL  no Shizuku/OmniShizuku and no root available")
                 lines.append("  > " + cmd)
                 lines.append("")
                 break
@@ -255,8 +263,8 @@ class FakeBattery(BasePlugin):
     def reset(self):
         res = self.run_command("dumpsys battery reset")
         if res is None:
-            self.log = "FAIL  no Shizuku and no root available\n\n> dumpsys battery reset\n\nStart Shizuku (or grant root) and retry."
-            self.toast("Need Shizuku or root")
+            self.log = "FAIL  no Shizuku/OmniShizuku and no root available\n\n> dumpsys battery reset\n\nStart Shizuku/OmniShizuku (or grant root) and retry."
+            self.toast("Need Shizuku/OmniShizuku or root")
             self.refresh()
             return
         ok = bool(res.get("ok", False))
