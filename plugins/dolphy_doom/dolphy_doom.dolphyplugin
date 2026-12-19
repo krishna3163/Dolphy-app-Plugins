@@ -2,7 +2,7 @@ __id__ = "dolphy_doom"
 __name__ = "Dolphy DOOM"
 __version__ = "1.1.1"
 __author__ = "@CMEPTOHOCTNbIY"
-__description__ = "Бесконечный 3D-шутер в стиле DOOM с генерацией уровней и этажами сложности"
+__description__ = "Endless DOOM-style 3D shooter with procedural levels and difficulty floors"
 __icon__ = "rounded:sports_esports"
 __permissions__ = []
 
@@ -186,27 +186,27 @@ canvas {
 <body>
   <div class="hud">
     <span class="hp">HP: <span id="hp">100</span></span>
-    <span class="stage">ЭТАЖ <span id="stage">1</span></span>
-    <span class="lvl">УР <span id="lvl">1</span>/3 · <span id="kills">0</span></span>
-    <span class="ammo">ПАТР: <span id="ammo">24</span></span>
+    <span class="stage">FLOOR <span id="stage">1</span></span>
+    <span class="lvl">LVL <span id="lvl">1</span>/3 · <span id="kills">0</span></span>
+    <span class="ammo">AMMO: <span id="ammo">24</span></span>
   </div>
 
   <div class="screen-box" id="view-box">
     <canvas id="scr" width="336" height="268"></canvas>
     <div id="overlay" class="menu-overlay">
       <h2 id="ov-h">DOLPHY DOOM</h2>
-      <p id="ov-p">Зачищай секторы и иди к зелёному выходу.<br>После 3 уровня — новый этаж, другой цвет и злее враги.</p>
-      <button type="button" class="start-btn" id="start-btn" onclick="window.__doomStart && window.__doomStart()">ИГРАТЬ</button>
+      <p id="ov-p">Clear each sector and head to the green exit.<br>After level 3 — a new floor, new palette, and tougher enemies.</p>
+      <button type="button" class="start-btn" id="start-btn" onclick="window.__doomStart && window.__doomStart()">PLAY</button>
     </div>
   </div>
 
   <div class="pad-area">
     <div class="pad-row-split">
       <div class="group-box">
-        <button type="button" class="btn walk-btn" id="b-fwd">ВПЕРЁД</button>
-        <button type="button" class="btn walk-btn" id="b-back">НАЗАД</button>
+        <button type="button" class="btn walk-btn" id="b-fwd">FWD</button>
+        <button type="button" class="btn walk-btn" id="b-back">BACK</button>
       </div>
-      <button type="button" class="btn door-btn" id="b-door">ДВЕРЬ / ЛИФТ</button>
+      <button type="button" class="btn door-btn" id="b-door">DOOR / LIFT</button>
     </div>
 
     <div class="pad-row-split">
@@ -214,12 +214,12 @@ canvas {
         <button type="button" class="btn turn-btn" id="b-left">◀</button>
         <button type="button" class="btn turn-btn" id="b-right">▶</button>
       </div>
-      <button type="button" class="btn fire-btn" id="b-fire">ОГОНЬ</button>
+      <button type="button" class="btn fire-btn" id="b-fire">FIRE</button>
     </div>
   </div>
 
   <div class="binds-bar">
-    <b>ВПЕРЁД / НАЗАД</b> — шаг · <b>◀ / ▶</b> или <b>свайп по 3D</b> — поворот · <b>ДВЕРЬ / ЛИФТ</b> — открыть/выйти · <b>ОГОНЬ</b> — выстрел · свайп по экрану поворот
+    <b>FWD / BACK</b> — move · <b>◀ / ▶</b> or <b>swipe 3D</b> — turn · <b>DOOR / LIFT</b> — open/exit · <b>FIRE</b> — shoot · swipe screen to turn
   </div>
 
 <script>
@@ -512,9 +512,9 @@ canvas {
 
   function showGameOver() {
     active = false;
-    ovH.textContent = "ТЫ ПОГИБ";
-    ovP.innerHTML = "Этаж: <b>" + stage + "</b> · Уровень: <b>" + level + "</b><br>Фрагов: <b>" + player.kills + "</b>";
-    startBtn.textContent = "ЗАНОВО";
+    ovH.textContent = "YOU DIED";
+    ovP.innerHTML = "Floor: <b>" + stage + "</b> · Level: <b>" + level + "</b><br>Kills: <b>" + player.kills + "</b>";
+    startBtn.textContent = "RETRY";
     overlay.className = "menu-overlay";
   }
 
@@ -879,7 +879,7 @@ class DolphyDoom(BasePlugin):
         self.sound_on = bool(self.get_setting("sound_on", True))
         self.add_module(
             title="Dolphy DOOM",
-            description="Бесконечный 3D-шутер от @CMEPTOHOCTNbIY",
+            description="Endless 3D shooter by @CMEPTOHOCTNbIY",
             icon="sports_esports",
             screen="main",
             section="PLUGINS",
@@ -902,8 +902,8 @@ class DolphyDoom(BasePlugin):
                     ui.switch(
                         checked=self.sound_on,
                         on_change=self.toggle_sound,
-                        title="Звуковые эффекты",
-                        subtitle="Синтез выстрелов и шагов",
+                        title="Sound effects",
+                        subtitle="Synthesized gunfire and footsteps",
                     ),
                 ], padding=10),
                 ui.card([
