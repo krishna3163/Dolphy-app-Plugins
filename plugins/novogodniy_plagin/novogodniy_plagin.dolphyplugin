@@ -2,10 +2,10 @@ import json
 import time
 
 __id__ = "new_year_winter"
-__name__ = "Новогодний плагин"
+__name__ = "New Year Snowfall"
 __version__ = "1.1.3"
 __author__ = "Dolphy"
-__description__ = "Глобальный снегопад на всех экранах"
+__description__ = "Global snowfall overlay across all screens"
 __icon__ = "rounded:ac_unit"
 
 PAGE = r'''<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
@@ -80,10 +80,10 @@ size();sync();
 '''
 
 SETTINGS = [
-    {"type": "header", "title": "Новогодний плагин"},
-    {"type": "switch", "key": "snow", "title": "Снегопад", "subtitle": "Снег на всех экранах, касания не перехватывает", "default": True},
-    {"type": "slider", "key": "snow_count", "title": "Количество снежинок", "subtitle": "От 1 до 200", "min": 1, "max": 200, "default": 95, "steps": 199},
-    {"type": "switch", "key": "eco", "title": "Экономный режим", "subtitle": "30 кадров/с и меньше снежинок", "default": False},
+    {"type": "header", "title": "New Year Snowfall"},
+    {"type": "switch", "key": "snow", "title": "Snowfall", "subtitle": "Snow on all screens without intercepting touches", "default": True},
+    {"type": "slider", "key": "snow_count", "title": "Snowflake count", "subtitle": "From 1 to 200", "min": 1, "max": 200, "default": 95, "steps": 199},
+    {"type": "switch", "key": "eco", "title": "Eco mode", "subtitle": "30 FPS and fewer snowflakes", "default": False},
 ]
 
 
@@ -113,7 +113,7 @@ class NewYearWinter(BasePlugin):
             pass
 
     def on_plugin_load(self):
-        # пульс в фоне: метка свежая, пока плагин включён, независимо от открытого экрана
+        # background heartbeat: keeps timestamp fresh while plugin is enabled regardless of active screen
         import threading
         self._beat_run = True
         def _beat():
@@ -125,13 +125,13 @@ class NewYearWinter(BasePlugin):
                 time.sleep(2.0)
         threading.Thread(target=_beat, daemon=True).start()
         self._bridge(True)
-        self.api.registerSettings("Новогодний плагин", json.dumps(SETTINGS), 0)
+        self.api.registerSettings("New Year Snowfall", json.dumps(SETTINGS), 0)
         act = self.api.getActivity()
         if act is not None:
             self._attach(act)
 
     def on_plugin_unload(self):
-        self._beat_run = False  # остановить пульс, иначе флаг снова поднимется после выключения
+        self._beat_run = False  # stop heartbeat so the flag does not turn back on after disable
         self._bridge(False)
         self._detach()
 
@@ -246,7 +246,7 @@ class NewYearWinter(BasePlugin):
         except Exception:
             pass
 
-    # ---------- слежение за профилем ----------
+    # ---------- profile watcher ----------
     def _start_poll(self):
         act = self.host
         if self.polling or act is None or self.view is None:
@@ -295,7 +295,7 @@ class NewYearWinter(BasePlugin):
             self.view.evaluateJavascript("setAnchor(%.1f)" % y, None)
 
     def _tick(self):
-        # пульс: пока плагин работает, раз в секунду обновляем метку (бар проверяет её свежесть)
+        # heartbeat: refresh timestamp every second while running (bar checks freshness)
         if time.time() - getattr(self, "_beat_t", 0.0) > 1.0:
             self._beat_t = time.time()
             self._bridge(True)
@@ -303,7 +303,7 @@ class NewYearWinter(BasePlugin):
             return 0
         if self.mode is None:
             self.mode = self._detect()
-            self.toast("Ёлка: режим " + self.mode)
+            self.toast("Tree mode: " + self.mode)
         if self.mode == "sem":
             self._put(self._y_sem())
             return 16
@@ -419,7 +419,7 @@ class NewYearWinter(BasePlugin):
             return
         cfg = {
             "snow": bool(self.get_setting("snow", True)),
-            "count": max(1, min(200, int(self.get_setting("snow_count", 95)))),  # прямое количество снежинок
+            "count": max(1, min(200, int(self.get_setting("snow_count", 95)))),  # direct snowflake count
             "tree": False,
             "ts": int(self.get_setting("tree_size", 100)),
             "tx": int(self.get_setting("tree_x", 0)),
