@@ -2,7 +2,7 @@ __id__ = "dolphy_lang"
 __name__ = "Dolphy Language"
 __version__ = "2.1.0"
 __author__ = "@Maratichka"
-__description__ = "Переводит интерфейс Dolphy на английский, украинский или казахский."
+__description__ = "Translates the Dolphy interface into English, Ukrainian, Kazakh, and other languages."
 __icon__ = "rounded:translate"
 __permissions__ = ["network"]
 
@@ -1705,7 +1705,7 @@ class DolphyLang(BasePlugin):
         try:
             self.add_module(
                 title="Dolphy Language",
-                description="Язык интерфейса Dolphy",
+                description="Dolphy interface language",
                 icon="translate",
                 screen="main",
                 section="PLUGINS",
@@ -1902,7 +1902,7 @@ class DolphyLang(BasePlugin):
             from java import jclass
             sdk = int(jclass("android.os.Build$VERSION").SDK_INT)
             if sdk < 30:
-                self.error_text = "Нужен Android 11 или новее"
+                self.error_text = "Android 11 or newer is required"
                 return
             act = self.api.getActivity()
             if act is None:
