@@ -4,7 +4,6 @@
 import argparse
 import ast
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -31,6 +30,7 @@ def analyze_plugin(entry: dict, repo_root: Path) -> dict:
         "cyrillic_chars": 0,
         "uses_shizuku": False,
         "has_omnishizuku": False,
+        "omnishizuku_status": "N/A",
         "status": "PASS",
     }
 
@@ -59,6 +59,13 @@ def analyze_plugin(entry: dict, repo_root: Path) -> dict:
     lower = text.lower()
     result["uses_shizuku"] = "shizuku" in lower
     result["has_omnishizuku"] = "omnishizuku" in lower or "com.krishna.omnishizuku" in lower
+
+    if result["uses_shizuku"] and result["has_omnishizuku"]:
+        result["omnishizuku_status"] = "SUPPORTED"
+    elif result["uses_shizuku"]:
+        result["omnishizuku_status"] = "SHIZUKU_ONLY"
+    else:
+        result["omnishizuku_status"] = "NO_SHIZUKU"
 
     try:
         ast.parse(text, filename=rel_file)
@@ -91,7 +98,8 @@ def main() -> int:
     warned = sum(1 for r in results if r["status"] == "WARN")
     failed = sum(1 for r in results if r["status"] == "FAIL")
     non_en = sum(1 for r in results if r["cyrillic_chars"] > 0)
-    omni_ready = sum(1 for r in results if r["has_omnishizuku"])
+    omni_supported = sum(1 for r in results if r["omnishizuku_status"] == "SUPPORTED")
+    shizuku_only = sum(1 for r in results if r["omnishizuku_status"] == "SHIZUKU_ONLY")
 
     report = {
         "total": len(results),
@@ -99,32 +107,32 @@ def main() -> int:
         "warned": warned,
         "failed": failed,
         "needs_english_translation": non_en,
-        "omnishizuku_aware": omni_ready,
+        "omnishizuku_supported": omni_supported,
+        "shizuku_only_needs_fallback": shizuku_only,
         "plugins": results,
     }
     Path(args.report).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
 
     lines = [
-        "## Dolphy Plugin One-by-One Test Report",
+        "## Dolphy Plugin Compatibility & Validation Report",
         "",
         f"- **Total plugins:** {len(results)}",
         f"- **Syntax/Schema PASS:** {passed} | **WARN:** {warned} | **FAIL:** {failed}",
-        f"- **Contains Cyrillic (needs English translation):** {non_en}",
-        f"- **Explicit OmniShizuku support:** {omni_ready}",
+        f"- **Contains Cyrillic:** {non_en}",
+        f"- **OmniShizuku explicit support:** {omni_supported} | **Shizuku-only (needs OmniShizuku fallback):** {shizuku_only}",
         "",
-        "| ID | Plugin | Status | AST | Cyrillic Chars | Shizuku | OmniShizuku | Notes |",
-        "| --- | --- | --- | --- | ---: | :---: | :---: | --- |",
+        "| ID | Plugin | Status | AST | Cyrillic | Shizuku | OmniShizuku | Support Status | Notes |",
+        "| --- | --- | --- | --- | ---: | :---: | :---: | --- | --- |",
     ]
     for r in results:
         ast_label = "OK" if r["syntax_ok"] is True else ("ERR" if r["syntax_ok"] is False else "SKIP")
         note = r["syntax_error"] or ""
         lines.append(
             f"| {r['id']} | {r['name']} | {r['status']} | {ast_label} | {r['cyrillic_chars']} | "
-            f"{'Yes' if r['uses_shizuku'] else 'No'} | {'Yes' if r['has_omnishizuku'] else 'No'} | {note} |"
+            f"{'Yes' if r['uses_shizuku'] else 'No'} | {'Yes' if r['has_omnishizuku'] else 'No'} | "
+            f"{r['omnishizuku_status']} | {note} |"
         )
-    md = "
-".join(lines) + "
-"
+    md = "\n".join(lines) + "\n"
     if args.markdown:
         Path(args.markdown).write_text(md, encoding="utf-8")
     print(md)
