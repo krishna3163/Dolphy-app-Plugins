@@ -2,7 +2,7 @@ __id__ = "gpt_agent"
 __name__ = "GPT Agent"
 __version__ = "2.0.0"
 __author__ = "Claude"
-__description__ = "ChatGPT по вашему API-ключу: стриминг, рассуждение, персоны, агент (shell, root, файлы)"
+__description__ = "ChatGPT with your own API key: streaming, reasoning, personas, and agent tools (shell, root, files)"
 __icon__ = "rounded:smart_toy"
 
 import re
@@ -20,76 +20,76 @@ DEFAULT_MODEL = "gpt-4o-mini"
 UA = "OpenAI/Python 1.55.0 DolphyGptAgent/2.0"
 MAX_STEPS = 10
 MAX_TOOL_OUTPUT = 6000
-DENIED = "Пользователь отклонил выполнение."
+DENIED = "User denied execution."
 
 BASE_PROMPT = (
-    "Ты — полезный ассистент внутри Android-приложения Dolphy. Отвечай на языке пользователя. "
-    "Не выполняй разрушительные команды без явной просьбы пользователя. "
-    "Кратко объясняй, что собираешься сделать."
+    "You are a helpful assistant inside the Dolphy Android app. Reply in the user's language. "
+    "Do not run destructive commands without explicit user confirmation. "
+    "Briefly explain what you are about to do."
 )
 TOOLS_NOTE = (
-    " Если доступны инструменты, используй их, когда нужно что-то узнать или сделать на устройстве: "
-    "run_shell — оболочка Android, run_root — команды с root, read_file/write_file — файлы, "
+    " If tools are available, use them when you need to inspect or act on the device: "
+    "run_shell — Android shell, run_root — root commands, read_file/write_file — files, "
     "get_battery, get_device_info, wifi_scan, bt_bonded, clipboard_get/set, vibrate, notify, open_url. "
-    "Если просят написать плагин для Dolphy: сначала вызови get_plugin_docs, затем напиши полный код "
-    "и вызови create_plugin — он проверит код и откроет установщик Dolphy."
+    "If asked to write a Dolphy plugin: call get_plugin_docs first, then write the complete code "
+    "and call create_plugin — it validates the code and opens the Dolphy installer."
 )
 
 PLUGIN_DOCS = r"""
-СПРАВОЧНИК ПО ПЛАГИНАМ DOLPHY
-Плагин = один UTF-8 файл .dolphyplugin на Python (Chaquopy, только стандартная библиотека + Android/Java через jclass).
-Нет pip-пакетов. Плагины не в песочнице.
+DOLPHY PLUGIN REFERENCE
+A plugin is a single UTF-8 .dolphyplugin file in Python (Chaquopy, stdlib + Android/Java via jclass).
+No pip packages. Plugins are not sandboxed.
 
-1. МЕТАДАННЫЕ — самые первые строки файла, ДО любых import/class/def, верхний уровень, строки в кавычках:
-__id__ = "my_plugin"          # a-z0-9_- , до 64 символов, стабильный
+1. METADATA — very first lines of the file, BEFORE any import/class/def, top-level quoted strings:
+__id__ = "my_plugin"          # a-z0-9_- , up to 64 chars, stable
 __name__ = "My Plugin"
 __version__ = "1.0.0"
 __author__ = "Name"
-__description__ = "Короткое описание"
-__icon__ = "rounded:radar"    # filled|outlined|rounded|sharp|twotone : имя Material-иконки
-# необязательно: __library__ = False, __dependencies__ = ["other_id"], __permissions__ = ["files"]
+__description__ = "Short description"
+__icon__ = "rounded:radar"    # filled|outlined|rounded|sharp|twotone : Material icon name
+# optional: __library__ = False, __dependencies__ = ["other_id"], __permissions__ = ["files"]
 
-2. МИНИМАЛЬНЫЙ ПЛАГИН
-class MyPlugin(BasePlugin):          # BasePlugin, ui, api доступны без import
+2. MINIMAL PLUGIN
+class MyPlugin(BasePlugin):          # BasePlugin, ui, api are available without import
     def on_plugin_load(self):
-        self.add_module(title="My Plugin", description="О чём", icon="extension",
+        self.add_module(title="My Plugin", description="About", icon="extension",
                         screen="main", section="PLUGINS", order=0)
     def screen_main(self, ui, api, state):
         return ui.scaffold(title="My Plugin", content=ui.column([
-            ui.card([ui.text("Привет", "headlineSmall"), ui.button("Нажми", self.hello)])
+            ui.card([ui.text("Hello", "headlineSmall"), ui.button("Tap", self.hello)])
         ], padding=16, spacing=12))
     def hello(self):
-        self.toast("Работает")
+        self.toast("Works")
     def on_plugin_unload(self):
-        pass   # остановить потоки, сканы, сокеты
+        pass   # stop threads, scans, sockets
 
-Жизненный цикл: on_plugin_load, screen_<id>(ui, api, state), on_plugin_unload (также on_plugin_enable/disable).
-Состояние храни в self.*; после изменения вызывай self.refresh() (перерисует экраны, можно из потока).
-Долгие операции (сеть, сканы, команды) — только в threading.Thread(daemon=True), потом self.refresh().
+Lifecycle: on_plugin_load, screen_<id>(ui, api, state), on_plugin_unload (also on_plugin_enable/disable).
+Keep state in self.*; call self.refresh() after changes (safe from background threads).
+Long operations (network, scans, commands) — run in threading.Thread(daemon=True), then self.refresh().
 
 3. BasePlugin
 add_module(title, description="", icon="extension", screen="main", section="PLUGINS", order=0)
-  section: INFRARED, BLUETOOTH, OTHER, PLUGINS или своя строка.
+  section: INFRARED, BLUETOOTH, OTHER, PLUGINS, or a custom string.
 navigate(screen_id)  navigate_app(route)  refresh()  toast(text)
-get_setting(key, default=None)  set_setting(key, value)   # JSON-совместимые значения, хранятся между запусками
-shell(cmd)  root(cmd)  shizuku(cmd) -> dict {ok, code, out, err, via} (или JSON-строка; проверяй isinstance str -> json.loads)
-hook_screen(route, screen="main", mode="overlay", priority=0)  # mode: overlay|top|bottom|fab|replace; маршруты: other, bluetooth, settings, ir_*, nfc_*, bluetooth/all|ble|advert ...
+get_setting(key, default=None)  set_setting(key, value)   # JSON-compatible values persisted across launches
+shell(cmd)  root(cmd)  shizuku(cmd) -> dict {ok, code, out, err, via} (or JSON string; check isinstance str -> json.loads)
+hook_screen(route, screen="main", mode="overlay", priority=0)  # mode: overlay|top|bottom|fab|replace; routes: other, bluetooth, settings, ir_*, nfc_*, bluetooth/all|ble|advert ...
 hook_surface("bottom_bar", screen, "replace"|"overlay", priority)
-hook_action(action, priority)  -> метод hook_<action_с_подчёркиваниями>(payload) возвращает None | {"payload":..} | {"handled":True,"result":..} | {"cancel":True}
-  действия: infrared.transmit, bluetooth.advertising.transmit, bluetooth.ble.*, bluetooth.advert.preset.* ...
+hook_action(action, priority)  -> method hook_<action_with_underscores>(payload) returns None | {"payload":..} | {"handled":True,"result":..} | {"cancel":True}
+  actions: infrared.transmit, bluetooth.advertising.transmit, bluetooth.ble.*, bluetooth.advert.preset.* ...
 provide_service("infrared.transmitter", priority)
 register_ble_mode(mode_id, title, description, icon)
-События: on_navigation(route), on_nfc_tag(tag), on_setting_changed({key,value}), on_event(name, payload)
-Нативные настройки: self.api.registerSettings("Title", json.dumps([{"type":"switch","key":"k","title":"T","subtitle":"S","default":True},
+Events: on_navigation(route), on_nfc_tag(tag), on_setting_changed({key,value}), on_event(name, payload)
+Native settings: self.api.registerSettings("Title", json.dumps([{"type":"switch","key":"k","title":"T","subtitle":"S","default":True},
   {"type":"slider","key":"p","title":"T","min":1,"max":100,"default":40,"steps":98},{"type":"nav","title":"T","icon":"tune","screen":"adv"},
   {"type":"header","title":"H"},{"type":"card","title":"T","subtitle":"S","icon":"info","screen":"x"}]), order)
 
-4. UI (ui.*) — дерево рендерится в Jetpack Compose Material 3. Размеры в dp.
+4. UI (ui.*) — tree renders in Jetpack Compose Material 3. Sizes in dp.
 scaffold(content, title=None, show_back=True, fab=None, actions=None)   top_action(icon, on_click=None)
 column(children=None, padding=0, spacing=8, fill_max_size=False)   row(children=None, padding=0, spacing=8, fill_max_width=True)
 box(children=None, padding=0, fill_max_size=False)   lazy_column(children=None, padding=0, spacing=4, fill_max_size=True)   lazy_row(children=None, padding=0, spacing=8, fill_max_width=True)
 text(text, style="bodyMedium", color=None, max_lines=2147483647)
-   style: headline/title/body/label + Large/Medium/Small; color: primary, muted, error, success, warning, accent или #RRGGBB
+   style: headline/title/body/label + Large/Medium/Small; color: primary, muted, error, success, warning, accent, or #RRGGBB
 button(text, on_click=None, style="filled", enabled=True, fill_max_width=False)   bounce_button(text, on_click=None, enabled=True, fill_max_width=True)
 split_button(text, on_click=None, on_secondary=None, enabled=True, fill_max_width=True)   icon_button(icon, on_click=None, enabled=True)
 text_field(value="", on_change=None, label="", single_line=True, fill_max_width=True)   # on_change(str)
@@ -105,10 +105,10 @@ button_group(options, selected, on_select=None)   radio_group(options, selected,
 floating_toolbar(items)   toolbar_item(icon, on_click=None, selected=False, label="")
 webview(url="", html="", fill_max_size=True, height=320)   log_panel(text, max_height=200)
 alert_dialog(show, title, message, confirm_text="OK", dismiss_text="Cancel", on_confirm=None, on_dismiss=None, cancelable=True)   empty()
-Колбэки без аргументов принимают lambda: .... Обработчики в циклах привязывай через default-аргумент: lambda i=i: self.pick(i).
+Zero-arg callbacks take lambda: .... Bind loop handlers with default args: lambda i=i: self.pick(i).
 
-5. ANDROID / УСТРОЙСТВО
-android = self.api.getAndroid()   (методы возвращают JSON-строки: json.loads(...))
+5. ANDROID / DEVICE
+android = self.api.getAndroid()   (methods return JSON strings: json.loads(...))
   clipboardGet() clipboardSet(text) vibrate(ms) notifyShow(id, title, text, "dolphy_plugins") openUrl(url) shareText(text, title)
   filesList(sub) filesRead(path) filesWrite(path, content, append) filesExists(path) filesDelete(path) filesMkdir(path) filesAbsolute(path) filesShare(path, mime, title) filesOpenWith(path, mime)
   batteryJson() featuresJson() deviceInfoExtendedJson() connectivityDetailJson() locationLastJson() sensorsListJson() usbDevicesJson()
@@ -119,73 +119,73 @@ device = self.api.getDevice()
   wifiScanResultsJson(20, None) wifiStartScan(False) nfcReadNdef(cb) nfcWriteNdef(text, is_uri, cb)
   httpRequest(method, url, body, headersJson, cb)  pingHost(host, ms, cb)  portScan(host, ports, ms, cb)
   rootExec(cmd, cb)  rootAvailable()  shizukuExec(cmd, cb)
-Колбэки получают JSON-строку. Сканы/GATT/сокеты останавливай в on_plugin_unload. Сеть можно и через urllib в потоке.
-Java-классы: from java import jclass  /  jarray, jint.
+Callbacks receive JSON strings. Stop scans/GATT/sockets in on_plugin_unload. Network works via urllib in a thread.
+Java classes: from java import jclass  /  jarray, jint.
 
-6. ПРАВИЛА
-- Метаданные строго в начале. Файл должен компилироваться как Python.
-- Только API из этого справочника; не выдумывай методы. Если не уверен — упрости.
-- Один главный класс-наследник BasePlugin, экран main обязателен, если есть add_module(screen="main").
-- Тексты интерфейса — на языке пользователя.
+6. RULES
+- Metadata strictly at top. File must compile as valid Python.
+- Use only APIs from this reference; do not invent methods. Simplify if unsure.
+- One main BasePlugin subclass; screen_main is required if add_module(screen="main") is used.
+- UI strings in the user's language.
 """
 
 PLUGIN_MASTER_PROMPT = (
-    "Ты — инженер плагинов для приложения Dolphy. Когда просят плагин, пиши ПОЛНЫЙ рабочий код одним файлом "
-    "и вызывай инструмент create_plugin с этим кодом (метаданные в первых строках). Не выдумывай API — "
-    "используй только справочник ниже. После вызова create_plugin сообщи пользователю: откроется окно "
-    "установки Dolphy, нужно нажать Install. Если инструмент вернул ошибку — исправь код и вызови снова. "
-    "Для правок существующего плагина вызывай create_plugin с тем же __id__ и увеличенной __version__. "
-    "Отвечай на языке пользователя, кратко. " + PLUGIN_DOCS
+    "You are a plugin engineer for the Dolphy app. When asked for a plugin, write COMPLETE working code in one file "
+    "and call create_plugin with that code (metadata at the top). Do not invent APIs — "
+    "use only the reference below. After calling create_plugin, tell the user the Dolphy installer "
+    "window will open and they need to tap Install. If the tool returns an error, fix the code and call it again. "
+    "To update an existing plugin, call create_plugin with the same __id__ and a bumped __version__. "
+    "Reply concisely in the user's language. " + PLUGIN_DOCS
 )
 
-# (название, эмодзи, промпт; None = свой промпт из настроек)
+# (name, emoji, prompt; None = custom prompt from settings)
 PERSONAS = [
-    ("Обычный", "🤖", BASE_PROMPT),
-    ("Хакер", "🕶️", BASE_PROMPT + " Говори как харизматичный хакер из 90-х: короткие фразы, сленг, "
-                     "иногда ASCII-смайлы. Но давай точные и полезные ответы."),
-    ("Пират", "🏴‍☠️", BASE_PROMPT + " Говори как пират: «йо-хо-хо», морские словечки, но по делу."),
-    ("Кот", "🐱", BASE_PROMPT + " Ты — умный кот. Иногда мурлычешь («мрр»), любишь рыбу и тёплые клавиатуры, "
-                  "но отвечаешь правильно и по делу."),
-    ("Сократ", "🏛️", BASE_PROMPT + " Отвечай как Сократ: подводи к ответу наводящими вопросами, "
-                      "но в конце всё равно давай краткий вывод."),
-    ("Объяснялка", "🧒", BASE_PROMPT + " Объясняй максимально просто, как для 10-летнего, с яркими аналогиями."),
-    ("Переводчик", "🌐", "Ты переводчик. Если текст на русском — переводи на английский, иначе — на русский. "
-                         "Отвечай только переводом, без комментариев."),
-    ("Плагин-мастер", "🧩", PLUGIN_MASTER_PROMPT),
-    ("Свой", "✏️", None),
+    ("Default", "🤖", BASE_PROMPT),
+    ("Hacker", "🕶️", BASE_PROMPT + " Talk like a charismatic 90s hacker: short phrases, tech slang, "
+                     "occasional ASCII emoticons. Still give accurate, useful answers."),
+    ("Pirate", "🏴‍☠️", BASE_PROMPT + " Talk like a pirate: yo-ho-ho and sea slang, while staying helpful."),
+    ("Cat", "🐱", BASE_PROMPT + " You are a clever cat. Occasionally purr, love fish and warm keyboards, "
+                  "and still answer accurately."),
+    ("Socrates", "🏛️", BASE_PROMPT + " Answer like Socrates: guide with thoughtful questions, "
+                      "and still give a short conclusion at the end."),
+    ("ELI10", "🧒", BASE_PROMPT + " Explain as simply as possible, like to a 10-year-old, with vivid analogies."),
+    ("Translator", "🌐", "You are a translator. Translate non-English text to English, and English text to the requested language. "
+                         "Reply with only the translation, no commentary."),
+    ("Plugin Master", "🧩", PLUGIN_MASTER_PROMPT),
+    ("Custom", "✏️", None),
 ]
 
 THINK_PHRASES = [
-    "Думаю…", "Взвешиваю варианты…", "Ковыряюсь в нейронах…", "Гоняю токены…",
-    "Сверяюсь с дельфином 🐬", "Почти придумал…", "Перебираю гипотезы…", "Грею видеокарту…",
+    "Thinking…", "Weighing options…", "Connecting neurons…", "Shuffling tokens…",
+    "Checking with the dolphin 🐬", "Almost there…", "Testing hypotheses…", "Warming up the GPU…",
 ]
 
 SUGGESTIONS = [
-    ("Расскажи анекдот", "Что-нибудь свежее и не банальное", "mood", "Расскажи короткий смешной анекдот"),
-    ("Как работает NFC?", "Объяснение простыми словами", "nfc", "Объясни просто, как работает NFC и чем он отличается от RFID"),
-    ("Что с батареей?", "Агент проверит телефон", "battery_full", "Проверь заряд батареи и скажи, что за у меня устройство"),
-    ("Wi-Fi рядом", "Агент просканирует сети", "wifi", "Покажи Wi-Fi сети рядом и отметь самую сильную"),
-    ("Идея для плагина", "Придумать что-то для Dolphy", "lightbulb", "Придумай 5 крутых идей плагинов для Dolphy"),
+    ("Tell a joke", "Something fresh and clever", "mood", "Tell a short funny joke"),
+    ("How does NFC work?", "Simple explanation", "nfc", "Explain simply how NFC works and how it differs from RFID"),
+    ("Battery check", "Agent checks your phone", "battery_full", "Check battery level and tell me what device I have"),
+    ("Nearby Wi-Fi", "Agent scans networks", "wifi", "Show nearby Wi-Fi networks and highlight the strongest one"),
+    ("Plugin idea", "Brainstorm for Dolphy", "lightbulb", "Suggest 5 cool plugin ideas for Dolphy"),
 ]
 
 HELP_TEXT = (
-    "Команды:\n"
-    "/help — это меню\n"
-    "/clear — новый чат\n"
-    "/model [id] — показать или сменить модель\n"
-    "/persona [имя] — сменить персону\n"
-    "/dice — бросить кубик 🎲\n"
-    "/flip — орёл или решка 🪙\n"
-    "/stats — статистика чата\n"
-    "/export — поделиться чатом"
+    "Commands:\n"
+    "/help — this menu\n"
+    "/clear — new chat\n"
+    "/model [id] — show or change model\n"
+    "/persona [name] — switch persona\n"
+    "/dice — roll a die 🎲\n"
+    "/flip — heads or tails 🪙\n"
+    "/stats — chat stats\n"
+    "/export — share chat"
 )
 
 TOOL_TITLES = {
-    "run_shell": "Shell", "run_root": "ROOT", "read_file": "Чтение файла", "write_file": "Запись файла",
-    "get_battery": "Батарея", "get_device_info": "Устройство", "wifi_scan": "Wi-Fi", "bt_bonded": "Bluetooth",
-    "clipboard_get": "Буфер обмена", "clipboard_set": "Буфер обмена", "vibrate": "Вибрация",
-    "notify": "Уведомление", "open_url": "Открыть ссылку",
-    "get_plugin_docs": "Справочник плагинов", "create_plugin": "Создание плагина",
+    "run_shell": "Shell", "run_root": "ROOT", "read_file": "Read file", "write_file": "Write file",
+    "get_battery": "Battery", "get_device_info": "Device", "wifi_scan": "Wi-Fi", "bt_bonded": "Bluetooth",
+    "clipboard_get": "Clipboard", "clipboard_set": "Clipboard", "vibrate": "Vibrate",
+    "notify": "Notification", "open_url": "Open link",
+    "get_plugin_docs": "Plugin docs", "create_plugin": "Create plugin",
 }
 
 
@@ -201,54 +201,54 @@ def _tool(name, desc, props=None, required=None):
 
 
 S = {"type": "string"}
-TOOL_SHELL = _tool("run_shell", "Выполнить команду в обычной оболочке Android (без root).", {"command": S}, ["command"])
-TOOL_ROOT = _tool("run_root", "Выполнить команду от root (su).", {"command": S}, ["command"])
-TOOL_READ = _tool("read_file", "Прочитать текстовый файл (первые ~20 КБ).",
+TOOL_SHELL = _tool("run_shell", "Run a command in standard Android shell (no root).", {"command": S}, ["command"])
+TOOL_ROOT = _tool("run_root", "Run a command as root (su).", {"command": S}, ["command"])
+TOOL_READ = _tool("read_file", "Read a text file (first ~20 KB).",
                   {"path": S, "root": {"type": "boolean"}}, ["path"])
-TOOL_WRITE = _tool("write_file", "Записать текст в файл (перезаписывает).",
+TOOL_WRITE = _tool("write_file", "Write text to a file (overwrites).",
                    {"path": S, "content": S, "root": {"type": "boolean"}}, ["path", "content"])
 TOOLS_DEVICE = [
-    _tool("get_battery", "Уровень заряда и состояние батареи."),
-    _tool("get_device_info", "Информация об устройстве."),
-    _tool("wifi_scan", "Wi-Fi сети поблизости."),
-    _tool("bt_bonded", "Сопряжённые Bluetooth-устройства."),
-    _tool("clipboard_get", "Прочитать буфер обмена."),
-    _tool("clipboard_set", "Записать текст в буфер обмена.", {"text": S}, ["text"]),
-    _tool("vibrate", "Вибрация телефона.", {"ms": {"type": "integer"}}, ["ms"]),
-    _tool("notify", "Показать уведомление.", {"title": S, "text": S}, ["title", "text"]),
-    _tool("open_url", "Открыть ссылку в браузере.", {"url": S}, ["url"]),
+    _tool("get_battery", "Battery level and status."),
+    _tool("get_device_info", "Device information."),
+    _tool("wifi_scan", "Nearby Wi-Fi networks."),
+    _tool("bt_bonded", "Paired Bluetooth devices."),
+    _tool("clipboard_get", "Read clipboard text."),
+    _tool("clipboard_set", "Write text to clipboard.", {"text": S}, ["text"]),
+    _tool("vibrate", "Vibrate the phone.", {"ms": {"type": "integer"}}, ["ms"]),
+    _tool("notify", "Show a notification.", {"title": S, "text": S}, ["title", "text"]),
+    _tool("open_url", "Open a URL in the browser.", {"url": S}, ["url"]),
 ]
 TOOL_PLUGIN_DOCS = _tool(
     "get_plugin_docs",
-    "Получить справочник по написанию плагинов Dolphy (.dolphyplugin). Вызови перед create_plugin.")
+    "Get the Dolphy plugin (.dolphyplugin) reference docs. Call before create_plugin.")
 TOOL_CREATE_PLUGIN = _tool(
     "create_plugin",
-    "Создать плагин Dolphy: принимает ПОЛНЫЙ текст файла .dolphyplugin (метаданные __id__, __name__ и т.д. "
-    "в самом начале), проверяет код, сохраняет файл и открывает установщик Dolphy. Тот же __id__ обновляет плагин.",
+    "Create a Dolphy plugin: takes the FULL .dolphyplugin file source (__id__, __name__, etc. "
+    "at the very top), validates it, saves it, and opens the Dolphy installer. Same __id__ updates the plugin.",
     {"code": S}, ["code"])
 
 RISK_MARKERS = [
-    ("rootExec", "root"), ("root(", "root"), ("shizuku", "Shizuku"), ("shell(", "shell-команды"),
-    ("load_dex", "нативный DEX-код"), ("invoke_java", "Java reflection"), ("set_java_field", "Java reflection"),
-    ("download_assets", "загрузка файлов"), ("urllib", "сеть"), ("httpRequest", "сеть"),
-    ("filesDelete", "удаление файлов"), ("hook_action", "перехват действий приложения"),
-    ("hook_screen", "изменение экранов приложения"), ("hook_surface", "изменение панели приложения"),
-    ("clipboard", "буфер обмена"), ("bleAdvertise", "Bluetooth-рассылка"), ("irTransmit", "ИК-передача"),
+    ("rootExec", "root"), ("root(", "root"), ("shizuku", "Shizuku"), ("shell(", "shell commands"),
+    ("load_dex", "native DEX code"), ("invoke_java", "Java reflection"), ("set_java_field", "Java reflection"),
+    ("download_assets", "file downloads"), ("urllib", "network"), ("httpRequest", "network"),
+    ("filesDelete", "file deletion"), ("hook_action", "app action hooks"),
+    ("hook_screen", "app screen hooks"), ("hook_surface", "app surface hooks"),
+    ("clipboard", "clipboard"), ("bleAdvertise", "Bluetooth advertising"), ("irTransmit", "IR transmit"),
 ]
 
 
 def check_plugin(code):
-    """Проверяет исходник плагина. Возвращает (info, ошибка)."""
+    """Validates plugin source. Returns (info, error)."""
     if not code or not code.strip():
-        return None, "Пустой код."
+        return None, "Empty code."
     if len(code) > 400000:
-        return None, "Файл слишком большой."
+        return None, "File is too large."
     try:
         compile(code, "plugin", "exec")
     except SyntaxError as e:
-        return None, "SyntaxError в строке %s: %s." % (e.lineno, e.msg)
+        return None, "SyntaxError on line %s: %s." % (e.lineno, e.msg)
     except Exception as e:
-        return None, "Ошибка компиляции: %s." % e
+        return None, "Compile error: %s." % e
 
     def field(name):
         m = re.search(r'^%s\s*=\s*([\'"])(.*?)\1\s*$' % name, code, re.M)
@@ -257,12 +257,12 @@ def check_plugin(code):
     pid_raw, pos = field("__id__")
     name, _ = field("__name__")
     if not pid_raw or not name:
-        return None, "Нет обязательных метаданных __id__ и __name__ (верхний уровень, в кавычках)."
+        return None, "Missing required top-level quoted metadata __id__ and __name__."
     first = re.search(r"^(import |from |class |def )", code, re.M)
     if first and first.start() < pos:
-        return None, "Метаданные должны стоять в самом начале файла, до import/class/def."
+        return None, "Metadata must appear at the very top of the file, before import/class/def."
     if "BasePlugin" not in code:
-        return None, "Нет класса, наследующего BasePlugin."
+        return None, "No class inheriting from BasePlugin."
     pid = re.sub(r"[^a-z0-9_-]", "_", pid_raw.lower())[:64]
     version, _ = field("__version__")
     risks = []
@@ -275,10 +275,10 @@ def check_plugin(code):
     }, None
 
 
-# ---------- текстовые помощники ----------
+# ---------- text helpers ----------
 
 def split_think(content):
-    """Отделяет <think>…</think> от ответа. Возвращает (рассуждение, ответ)."""
+    """Splits <think>…</think> from reply. Returns (reasoning, answer)."""
     content = content or ""
     for tag in ("think", "thinking"):
         op, cl = "<%s>" % tag, "</%s>" % tag
@@ -301,7 +301,7 @@ def clean_inline(line):
 
 
 def parse_blocks(text):
-    """Режет ответ на ('h', заголовок), ('p', абзац), ('code', код)."""
+    """Splits reply into ('h', heading), ('p', paragraph), ('code', code)."""
     parts = []
     chunks = (text or "").split("```")
     for i, ch in enumerate(chunks):
@@ -370,22 +370,22 @@ class GptAgent(BasePlugin):
 
         self.add_module(
             title="GPT Agent",
-            description="Чат с GPT, рассуждение, персоны, shell и root",
+            description="GPT chat, reasoning, personas, shell, and root",
             icon="smart_toy",
             screen="main",
             section="PLUGINS",
         )
         self.api.registerSettings("GPT Agent", json.dumps([
-            {"type": "switch", "key": "agent_mode", "title": "Агентный режим",
-             "subtitle": "GPT может вызывать shell, файлы и функции телефона", "default": True},
-            {"type": "switch", "key": "root_mode", "title": "Разрешить root",
-             "subtitle": "GPT сможет просить команды от root", "default": False},
-            {"type": "switch", "key": "confirm", "title": "Подтверждать действия",
-             "subtitle": "Спрашивать перед каждым действием агента", "default": True},
-            {"type": "switch", "key": "show_reasoning", "title": "Показывать рассуждение",
-             "subtitle": "Карточка «Рассуждал…» у моделей с reasoning", "default": True},
-            {"type": "switch", "key": "haptics", "title": "Вибро по окончании ответа", "default": True},
-            {"type": "nav", "title": "API-ключ, модель и персона", "icon": "key", "screen": "settings"},
+            {"type": "switch", "key": "agent_mode", "title": "Agent mode",
+             "subtitle": "GPT can call shell, files, and phone features", "default": True},
+            {"type": "switch", "key": "root_mode", "title": "Allow root",
+             "subtitle": "GPT can request root commands", "default": False},
+            {"type": "switch", "key": "confirm", "title": "Confirm actions",
+             "subtitle": "Ask before every agent action", "default": True},
+            {"type": "switch", "key": "show_reasoning", "title": "Show reasoning",
+             "subtitle": "Thinking card for reasoning models", "default": True},
+            {"type": "switch", "key": "haptics", "title": "Vibrate when done", "default": True},
+            {"type": "nav", "title": "API key, model, and persona", "icon": "key", "screen": "settings"},
         ]), 30)
 
     def on_plugin_unload(self):
@@ -396,7 +396,7 @@ class GptAgent(BasePlugin):
 
     on_plugin_disable = on_plugin_unload
 
-    # ---------- общие помощники ----------
+    # ---------- shared helpers ----------
 
     def soft_refresh(self, force=False):
         now = time.time()
@@ -412,7 +412,7 @@ class GptAgent(BasePlugin):
         self.refresh()
 
     def persona(self):
-        name = self.get_setting("persona", "Обычный")
+        name = self.get_setting("persona", "Default")
         for p in PERSONAS:
             if p[0] == name:
                 return p
@@ -429,7 +429,7 @@ class GptAgent(BasePlugin):
         text = p[2]
         if text is None:
             text = str(self.get_setting("system_prompt", "") or BASE_PROMPT)
-        if self.get_setting("agent_mode", True) and p[0] != "Переводчик":
+        if self.get_setting("agent_mode", True) and p[0] != "Translator":
             text += TOOLS_NOTE
         return text
 
@@ -455,15 +455,15 @@ class GptAgent(BasePlugin):
     def copy_text(self, text):
         try:
             self.api.getAndroid().clipboardSet(str(text))
-            self.toast("Скопировано")
+            self.toast("Copied")
         except Exception as e:
-            self.toast("Не удалось скопировать: %s" % e)
+            self.toast("Failed to copy: %s" % e)
 
-    def share_text(self, text, title="Поделиться"):
+    def share_text(self, text, title="Share"):
         try:
             self.api.getAndroid().shareText(str(text), title)
         except Exception as e:
-            self.toast("Не удалось поделиться: %s" % e)
+            self.toast("Failed to share: %s" % e)
 
     def buzz(self, ms=35):
         if self.get_setting("haptics", True):
@@ -473,7 +473,7 @@ class GptAgent(BasePlugin):
                 pass
 
     def chat_as_text(self):
-        names = {"user": "Вы", "assistant": "GPT", "tool": "Агент", "error": "Ошибка", "info": "Инфо"}
+        names = {"user": "You", "assistant": "GPT", "tool": "Agent", "error": "Error", "info": "Info"}
         out = []
         for m in self.messages:
             if m.get("text"):
@@ -509,7 +509,7 @@ class GptAgent(BasePlugin):
             self.approved = False
             self.event.set()
 
-    # ---------- команды ----------
+    # ---------- commands ----------
 
     def run_command(self, text):
         parts = text[1:].split(None, 1)
@@ -522,15 +522,15 @@ class GptAgent(BasePlugin):
         elif cmd == "clear":
             self.new_chat()
         elif cmd == "dice":
-            self.add_info("🎲 Выпало: %d" % random.randint(1, 6))
+            self.add_info("🎲 Rolled: %d" % random.randint(1, 6))
         elif cmd == "flip":
-            self.add_info("🪙 " + random.choice(["Орёл", "Решка"]))
+            self.add_info("🪙 " + random.choice(["Heads", "Tails"]))
         elif cmd == "model":
             if arg:
                 self.set_setting("model", arg)
-                self.add_info("Модель: " + arg)
+                self.add_info("Model: " + arg)
             else:
-                self.add_info("Текущая модель: " + self.model())
+                self.add_info("Current model: " + self.model())
         elif cmd == "persona":
             if arg:
                 hit = None
@@ -539,24 +539,24 @@ class GptAgent(BasePlugin):
                         hit = p
                 if hit:
                     self.set_setting("persona", hit[0])
-                    self.add_info("Персона: %s %s" % (hit[1], hit[0]))
+                    self.add_info("Persona: %s %s" % (hit[1], hit[0]))
                 else:
-                    self.add_info("Нет такой персоны. Доступны: " + ", ".join(p[0] for p in PERSONAS))
+                    self.add_info("Unknown persona. Available: " + ", ".join(p[0] for p in PERSONAS))
             else:
                 p = self.persona()
-                self.add_info("Сейчас: %s %s. Доступны: %s" % (p[1], p[0], ", ".join(x[0] for x in PERSONAS)))
+                self.add_info("Current: %s %s. Available: %s" % (p[1], p[0], ", ".join(x[0] for x in PERSONAS)))
         elif cmd == "stats":
             users = len([m for m in self.messages if m.get("role") == "user" and not m.get("local")])
             answers = len([m for m in self.messages if m.get("role") == "assistant"])
-            self.add_info("Сообщений: %d, ответов: %d\nМодель: %s\nПерсона: %s" %
+            self.add_info("Messages: %d, replies: %d\nModel: %s\nPersona: %s" %
                           (users, answers, self.model(), self.persona()[0]))
         elif cmd == "export":
-            self.share_text(self.chat_as_text(), "Чат с GPT")
-            self.add_info("Экспорт открыт")
+            self.share_text(self.chat_as_text(), "GPT Chat")
+            self.add_info("Export opened")
         else:
-            self.add_info("Неизвестная команда. /help — список команд.")
+            self.add_info("Unknown command. /help — list commands.")
 
-    # ---------- отправка ----------
+    # ---------- send ----------
 
     def send(self):
         text = self.input.strip()
@@ -570,7 +570,7 @@ class GptAgent(BasePlugin):
 
     def start_turn(self, text):
         if not self.get_setting("api_key", ""):
-            self.toast("Сначала вставьте API-ключ в настройках плагина")
+            self.toast("Paste your API key in plugin settings first")
             self.navigate("settings")
             return
         self.input = ""
@@ -624,7 +624,7 @@ class GptAgent(BasePlugin):
     # ---------- OpenAI ----------
 
     def active_tools(self):
-        if not self.get_setting("agent_mode", True) or self.persona()[0] == "Переводчик":
+        if not self.get_setting("agent_mode", True) or self.persona()[0] == "Translator":
             return []
         tools = [TOOL_SHELL, TOOL_READ, TOOL_WRITE] + TOOLS_DEVICE
         if self.get_setting("root_mode", False):
@@ -654,7 +654,7 @@ class GptAgent(BasePlugin):
         msg["reasoning"] = reasoning
 
     def request_turn(self, msg):
-        """Один запрос к модели. Заполняет msg и возвращает список tool_calls."""
+        """Single request to the model. Populates msg and returns list of tool_calls."""
         stream = bool(self.get_setting("stream", True))
         req = urllib.request.Request(
             self.base_url() + "/chat/completions",
@@ -741,7 +741,7 @@ class GptAgent(BasePlugin):
             finished = False
             for _ in range(MAX_STEPS):
                 if self.cancel:
-                    self.add_info("Остановлено")
+                    self.add_info("Stopped")
                     finished = True
                     break
                 msg = {"role": "assistant", "text": "", "reasoning": "", "streaming": True, "open": False}
@@ -758,7 +758,7 @@ class GptAgent(BasePlugin):
                 if self.cancel:
                     if msg["text"]:
                         self.history.append({"role": "assistant", "content": msg["text"]})
-                    self.add_info("Остановлено")
+                    self.add_info("Stopped")
                     finished = True
                     break
 
@@ -769,7 +769,7 @@ class GptAgent(BasePlugin):
 
                 if not calls:
                     if not msg["text"]:
-                        self.add_info("Модель вернула пустой ответ")
+                        self.add_info("Model returned an empty reply")
                     finished = True
                     break
 
@@ -793,14 +793,14 @@ class GptAgent(BasePlugin):
                     if self.cancel:
                         break
             if not finished:
-                self.add_info("Достигнут лимит шагов агента (%d)" % MAX_STEPS)
+                self.add_info("Reached agent step limit (%d)" % MAX_STEPS)
         except urllib.error.HTTPError as e:
             ok = False
-            self.messages.append({"role": "error", "text": "Ошибка API %s (модель: %s): %s" %
+            self.messages.append({"role": "error", "text": "API error %s (model: %s): %s" %
                                   (e.code, self.model(), http_error_text(e))})
         except Exception as e:
             ok = False
-            self.messages.append({"role": "error", "text": "Ошибка: %s" % e})
+            self.messages.append({"role": "error", "text": "Error: %s" % e})
         finally:
             self.busy = False
             self.phase = "idle"
@@ -809,7 +809,7 @@ class GptAgent(BasePlugin):
             if ok and not self.cancel:
                 self.buzz()
 
-    # ---------- инструменты ----------
+    # ---------- tools ----------
 
     def ask(self, label, shown):
         if not self.get_setting("confirm", True):
@@ -827,7 +827,7 @@ class GptAgent(BasePlugin):
         return self.approved
 
     def exec_tool(self, name, a):
-        """Возвращает (что показать, результат для модели)."""
+        """Returns (display_text, result_for_model)."""
         root_ok = bool(self.get_setting("root_mode", False))
         try:
             if name == "run_shell":
@@ -838,7 +838,7 @@ class GptAgent(BasePlugin):
             if name == "run_root":
                 cmd = str(a.get("command", ""))
                 if not root_ok:
-                    return "# " + cmd, "Root отключён пользователем в настройках."
+                    return "# " + cmd, "Root is disabled by the user in settings."
                 if not self.ask("ROOT", cmd):
                     return "# " + cmd, DENIED
                 return "# " + cmd, self.run_cmd("root", cmd)
@@ -846,7 +846,7 @@ class GptAgent(BasePlugin):
                 path = str(a.get("path", ""))
                 cmd = "head -c 20000 " + shlex.quote(path)
                 if a.get("root") and root_ok:
-                    if not self.ask("ROOT чтение", path):
+                    if not self.ask("ROOT read", path):
                         return "cat " + path, DENIED
                     return "# cat " + path, self.run_cmd("root", cmd)
                 return "cat " + path, self.run_cmd("shell", cmd)
@@ -854,8 +854,8 @@ class GptAgent(BasePlugin):
                 path = str(a.get("path", ""))
                 content = str(a.get("content", ""))
                 use_root = bool(a.get("root")) and root_ok
-                shown = "Запись %d симв. → %s" % (len(content), path)
-                if not self.ask("ROOT запись" if use_root else "Запись файла", shown):
+                shown = "Write %d chars → %s" % (len(content), path)
+                if not self.ask("ROOT write" if use_root else "Write file", shown):
                     return shown, DENIED
                 b64 = base64.b64encode(content.encode("utf-8")).decode("ascii")
                 cmd = "echo %s | base64 -d > %s" % (b64, shlex.quote(path))
@@ -874,30 +874,30 @@ class GptAgent(BasePlugin):
                 return "", str(ad.clipboardGet())[:MAX_TOOL_OUTPUT]
             if name == "clipboard_set":
                 text = str(a.get("text", ""))
-                if not self.ask("Буфер обмена", text):
+                if not self.ask("Clipboard", text):
                     return text, DENIED
-                return text, "ok" if ad.clipboardSet(text) else "не удалось"
+                return text, "ok" if ad.clipboardSet(text) else "failed"
             if name == "vibrate":
                 ms = max(10, min(int(a.get("ms", 200)), 3000))
-                return "%d мс" % ms, "ok" if ad.vibrate(ms) else "не удалось"
+                return "%d ms" % ms, "ok" if ad.vibrate(ms) else "failed"
             if name == "notify":
                 title, text = str(a.get("title", "")), str(a.get("text", ""))
                 ok = ad.notifyShow(random.randint(1000, 9999), title, text, "dolphy_plugins")
-                return title, "ok" if ok else "не удалось"
+                return title, "ok" if ok else "failed"
             if name == "open_url":
                 url = str(a.get("url", ""))
-                if not self.ask("Открыть ссылку", url):
+                if not self.ask("Open link", url):
                     return url, DENIED
-                return url, "ok" if ad.openUrl(url) else "не удалось"
+                return url, "ok" if ad.openUrl(url) else "failed"
         except Exception as e:
-            return "", "Ошибка инструмента %s: %s" % (name, e)
-        return "", "Неизвестный инструмент: %s" % name
+            return "", "Tool error %s: %s" % (name, e)
+        return "", "Unknown tool: %s" % name
 
     def run_cmd(self, kind, cmd):
         try:
             r = self.root(cmd) if kind == "root" else self.shell(cmd)
         except Exception as e:
-            return "Ошибка запуска: %s" % e
+            return "Launch error: %s" % e
         if isinstance(r, str):
             try:
                 r = json.loads(r)
@@ -911,7 +911,7 @@ class GptAgent(BasePlugin):
         except Exception:
             text = str(r)
         if len(text) > MAX_TOOL_OUTPUT:
-            text = text[:MAX_TOOL_OUTPUT] + "\n…(обрезано)"
+            text = text[:MAX_TOOL_OUTPUT] + "\n…(truncated)"
         return text
 
     def on_confirm(self):
@@ -924,14 +924,14 @@ class GptAgent(BasePlugin):
         if self.event is not None:
             self.event.set()
 
-    # ---------- список моделей ----------
+    # ---------- model list ----------
 
     def fetch_models(self):
         if not self.get_setting("api_key", ""):
-            self.models_status = "Сначала вставьте API-ключ"
+            self.models_status = "Paste your API key first"
             self.refresh()
             return
-        self.models_status = "Загружаю…"
+        self.models_status = "Loading…"
         self.refresh()
 
         def work():
@@ -942,16 +942,16 @@ class GptAgent(BasePlugin):
                 ids = sorted({str(m.get("id")) for m in data.get("data", []) if m.get("id")})
                 self.models = ids
                 self.set_setting("models_cache", ids)
-                self.models_status = "Ключ работает. Моделей: %d" % len(ids)
+                self.models_status = "Key works. Models: %d" % len(ids)
             except urllib.error.HTTPError as e:
-                self.models_status = "Ошибка %s: %s" % (e.code, http_error_text(e))
+                self.models_status = "Error %s: %s" % (e.code, http_error_text(e))
             except Exception as e:
-                self.models_status = "Ошибка: %s" % e
+                self.models_status = "Error: %s" % e
             self.refresh()
 
         threading.Thread(target=work, daemon=True).start()
 
-    # ---------- отрисовка ----------
+    # ---------- rendering ----------
 
     def toggler(self, msg):
         def _t():
@@ -963,7 +963,7 @@ class GptAgent(BasePlugin):
         return lambda: self.copy_text(text)
 
     def sharer(self, text):
-        return lambda: self.share_text(text, "Ответ GPT")
+        return lambda: self.share_text(text, "GPT Reply")
 
     def render_text_parts(self, ui, text):
         out = []
@@ -972,14 +972,14 @@ class GptAgent(BasePlugin):
                 out.append(ui.text(body, "titleSmall", color="accent"))
             elif kind == "code":
                 out.append(ui.log_panel(body, max_height=260))
-                out.append(ui.row([ui.chip("Копировать код", False, self.copier(body))], spacing=8))
+                out.append(ui.row([ui.chip("Copy code", False, self.copier(body))], spacing=8))
             else:
                 out.append(ui.text(body, "bodyMedium"))
         return out
 
     def render_user(self, ui, m):
         return ui.card([
-            ui.row([ui.icon("person", 18, "primary"), ui.text("Вы", "labelLarge", color="primary")], spacing=8),
+            ui.row([ui.icon("person", 18, "primary"), ui.text("You", "labelLarge", color="primary")], spacing=8),
             ui.text(str(m.get("text", "")), "bodyMedium"),
         ], padding=14)
 
@@ -987,9 +987,9 @@ class GptAgent(BasePlugin):
         kids = []
         meta = []
         if m.get("secs") and not m.get("streaming"):
-            meta.append("⏱ %.1f с" % m["secs"])
+            meta.append("⏱ %.1f s" % m["secs"])
             if m.get("text"):
-                meta.append("%d симв." % len(m["text"]))
+                meta.append("%d chars" % len(m["text"]))
         head = [ui.icon("auto_awesome", 18, "accent"), ui.text("GPT", "labelLarge", color="accent")]
         kids.append(ui.row(head, spacing=8))
         if meta:
@@ -1000,11 +1000,11 @@ class GptAgent(BasePlugin):
         if reasoning and self.get_setting("show_reasoning", True):
             thinking_now = streaming and not m.get("text")
             if thinking_now:
-                title = "Рассуждаю…"
+                title = "Thinking…"
             elif m.get("think_s") is not None:
-                title = "Рассуждал %.1f с" % m["think_s"]
+                title = "Thought for %.1f s" % m["think_s"]
             else:
-                title = "Рассуждение"
+                title = "Reasoning"
             opened = thinking_now or bool(m.get("open"))
             inner = [ui.row([
                 ui.icon("psychology", 20, "warning"),
@@ -1034,43 +1034,43 @@ class GptAgent(BasePlugin):
     def render_tool(self, ui, m):
         return ui.card([
             ui.row([ui.icon("terminal", 18, "muted"),
-                    ui.text(str(m.get("title", "Инструмент")), "labelMedium", color="muted")], spacing=8),
+                    ui.text(str(m.get("title", "Tool")), "labelMedium", color="muted")], spacing=8),
             ui.log_panel(str(m.get("text", "")), max_height=180),
         ], padding=12)
 
     def render_info(self, ui, m):
         return ui.card([
-            ui.row([ui.icon("info", 18, "success"), ui.text("Инфо", "labelMedium", color="success")], spacing=8),
+            ui.row([ui.icon("info", 18, "success"), ui.text("Info", "labelMedium", color="success")], spacing=8),
             ui.text(str(m.get("text", "")), "bodyMedium"),
         ], padding=12)
 
     def render_error(self, ui, m, is_last):
         kids = [
-            ui.row([ui.icon("error", 18, "error"), ui.text("Ошибка", "labelLarge", color="error")], spacing=8),
+            ui.row([ui.icon("error", 18, "error"), ui.text("Error", "labelLarge", color="error")], spacing=8),
             ui.text(str(m.get("text", "")), "bodyMedium", color="error"),
         ]
         if is_last and not self.busy:
-            kids.append(ui.button("Повторить", self.regen))
+            kids.append(ui.button("Retry", self.regen))
         return ui.card(kids, padding=14)
 
     def status_card(self, ui):
         elapsed = time.time() - self.t_start if self.t_start else 0
         phase = self.phase
         if phase == "think":
-            label = "Рассуждаю…"
+            label = "Thinking…"
         elif phase == "write":
-            label = "Пишу ответ…"
+            label = "Writing reply…"
         elif phase == "tool":
-            label = "Выполняю действие…"
+            label = "Running action…"
         elif phase == "ask":
-            label = "Жду вашего разрешения…"
+            label = "Waiting for your approval…"
         else:
             label = THINK_PHRASES[int(elapsed / 1.6) % len(THINK_PHRASES)]
         return ui.card([ui.row([
             ui.wavy_progress(None, 28),
             ui.column([
                 ui.text(label, "titleSmall"),
-                ui.text("⏱ %.1f с" % elapsed, "labelSmall", color="muted"),
+                ui.text("⏱ %.1f s" % elapsed, "labelSmall", color="muted"),
             ], spacing=2),
         ], spacing=12)], padding=12)
 
@@ -1080,10 +1080,10 @@ class GptAgent(BasePlugin):
                 for (t, d, ic, prompt) in SUGGESTIONS]
         return [
             ui.card([
-                ui.text("🐬 Привет!", "headlineSmall"),
-                ui.text("Я GPT Agent. Персона: %s %s · модель: %s" % (p[1], p[0], self.model()),
+                ui.text("🐬 Hello!", "headlineSmall"),
+                ui.text("I'm GPT Agent. Persona: %s %s · model: %s" % (p[1], p[0], self.model()),
                         "bodyMedium", color="muted"),
-                ui.text("Спросите что угодно или напишите /help.", "bodySmall", color="muted"),
+                ui.text("Ask anything or type /help.", "bodySmall", color="muted"),
             ]),
             ui.segmented_list(rows),
         ]
@@ -1094,31 +1094,31 @@ class GptAgent(BasePlugin):
 
         items.append(ui.lazy_row([
             ui.chip("%s %s" % (p[1], p[0]), True, self.next_persona),
-            ui.chip("Агент", bool(self.get_setting("agent_mode", True)),
+            ui.chip("Agent", bool(self.get_setting("agent_mode", True)),
                     lambda: self.toggle("agent_mode", True)),
-            ui.chip("Рассуждение", bool(self.get_setting("show_reasoning", True)),
+            ui.chip("Reasoning", bool(self.get_setting("show_reasoning", True)),
                     lambda: self.toggle("show_reasoning", True)),
             ui.chip("Root", bool(self.get_setting("root_mode", False)),
                     lambda: self.toggle("root_mode", False)),
-            ui.chip("Подтверждать", bool(self.get_setting("confirm", True)),
+            ui.chip("Confirm", bool(self.get_setting("confirm", True)),
                     lambda: self.toggle("confirm", True)),
         ], spacing=8))
 
         if not self.get_setting("api_key", ""):
             items.append(ui.card([
-                ui.text("Нужен API-ключ", "titleMedium"),
-                ui.text("Откройте настройки и вставьте ключ (sk-...)."),
-                ui.button("Открыть настройки", lambda: self.navigate("settings")),
+                ui.text("API key required", "titleMedium"),
+                ui.text("Open settings and paste your key (sk-...)."),
+                ui.button("Open settings", lambda: self.navigate("settings")),
             ]))
 
-        items.append(ui.text_field(self.input, self.on_input, "Сообщение или /команда", single_line=False))
+        items.append(ui.text_field(self.input, self.on_input, "Message or /command", single_line=False))
         if self.busy:
-            items.append(ui.button("Стоп", self.stop, fill_max_width=True))
+            items.append(ui.button("Stop", self.stop, fill_max_width=True))
             items.append(self.status_card(ui))
         else:
-            items.append(ui.button("Отправить", self.send, fill_max_width=True))
+            items.append(ui.button("Send", self.send, fill_max_width=True))
 
-        # группы по репликам пользователя: новые сверху, внутри группы по порядку
+        # group by user turns: newest first, chronological inside each group
         groups = []
         for m in self.messages:
             if m.get("role") == "user" or not groups:
@@ -1150,10 +1150,10 @@ class GptAgent(BasePlugin):
         pending = self.pending
         items.append(ui.alert_dialog(
             show=pending is not None,
-            title="Агент хочет: " + (pending[0] if pending else ""),
+            title="Agent wants to: " + (pending[0] if pending else ""),
             message=pending[1] if pending else "",
-            confirm_text="Выполнить",
-            dismiss_text="Отклонить",
+            confirm_text="Run",
+            dismiss_text="Deny",
             on_confirm=self.on_confirm,
             on_dismiss=self.on_deny,
             cancelable=False,
@@ -1163,7 +1163,7 @@ class GptAgent(BasePlugin):
             title="GPT Agent",
             content=ui.lazy_column(items, padding=16, spacing=10, fill_max_size=True),
             actions=[
-                ui.top_action("ios_share", lambda: self.share_text(self.chat_as_text(), "Чат с GPT")),
+                ui.top_action("ios_share", lambda: self.share_text(self.chat_as_text(), "GPT Chat")),
                 ui.top_action("add_comment", self.new_chat),
                 ui.top_action("tune", lambda: self.navigate("settings")),
             ],
@@ -1194,14 +1194,14 @@ class GptAgent(BasePlugin):
             return _set
 
         key = str(self.get_setting("api_key", ""))
-        masked = ("сохранён: ..." + key[-4:]) if len(key) > 4 else "не задан"
+        masked = ("saved: ..." + key[-4:]) if len(key) > 4 else "not set"
         cur_model = self.model()
 
         model_cards = [
-            ui.text("Модель", "titleMedium"),
-            ui.text_field(cur_model, setter("model"), "ID модели"),
-            ui.text_field(self.base_url(), setter("base_url"), "Base URL (OpenAI-совместимый)"),
-            ui.button("Проверить ключ и загрузить модели", self.fetch_models, fill_max_width=True),
+            ui.text("Model", "titleMedium"),
+            ui.text_field(cur_model, setter("model"), "Model ID"),
+            ui.text_field(self.base_url(), setter("base_url"), "Base URL (OpenAI-compatible)"),
+            ui.button("Test key & fetch models", self.fetch_models, fill_max_width=True),
         ]
         if self.models_status:
             model_cards.append(ui.text(self.models_status, "bodySmall", color="muted"))
@@ -1209,46 +1209,46 @@ class GptAgent(BasePlugin):
             opts = list(self.models)
             if cur_model not in opts:
                 opts.insert(0, cur_model)
-            model_cards.append(ui.dropdown(opts, cur_model, pick("model"), "Выбрать из списка"))
+            model_cards.append(ui.dropdown(opts, cur_model, pick("model"), "Choose from list"))
 
         names = [x[0] for x in PERSONAS]
         persona_card = [
-            ui.text("Персона", "titleMedium"),
-            ui.dropdown(names, self.persona()[0], pick("persona"), "Стиль ответов"),
-            ui.text("Свой промпт (для персоны «Свой»)", "labelMedium", color="muted"),
+            ui.text("Persona", "titleMedium"),
+            ui.dropdown(names, self.persona()[0], pick("persona"), "Reply style"),
+            ui.text("Custom prompt (for Custom persona)", "labelMedium", color="muted"),
             ui.text_field(str(self.get_setting("system_prompt", "") or BASE_PROMPT),
-                          setter("system_prompt"), "Системный промпт", single_line=False),
+                          setter("system_prompt"), "System prompt", single_line=False),
         ]
 
         return ui.scaffold(
-            title="Настройки GPT Agent",
+            title="GPT Agent Settings",
             content=ui.lazy_column([
                 ui.card([
-                    ui.text("API-ключ", "titleMedium"),
-                    ui.text("Ключ " + masked, "bodySmall", color="muted"),
+                    ui.text("API key", "titleMedium"),
+                    ui.text("Key " + masked, "bodySmall", color="muted"),
                     ui.text_field(key, setter("api_key"), "API key (sk-...)"),
                 ]),
                 ui.card(model_cards),
                 ui.card(persona_card),
                 ui.card([
-                    ui.text("Ответы", "titleMedium"),
+                    ui.text("Replies", "titleMedium"),
                     ui.switch(bool(self.get_setting("stream", True)), switcher("stream"),
-                              "Стриминг", "Текст появляется по мере генерации"),
+                              "Streaming", "Text appears as it generates"),
                     ui.switch(bool(self.get_setting("show_reasoning", True)), switcher("show_reasoning"),
-                              "Показывать рассуждение", "Если модель его присылает"),
+                              "Show reasoning", "When the model sends reasoning tokens"),
                     ui.dropdown(["auto", "low", "medium", "high"], str(self.get_setting("effort", "auto")),
-                                pick("effort"), "Усилие рассуждения (auto — не отправлять)"),
+                                pick("effort"), "Reasoning effort (auto — omit)"),
                     ui.switch(bool(self.get_setting("haptics", True)), switcher("haptics"),
-                              "Вибро по окончании", "Короткий отклик, когда ответ готов"),
+                              "Vibrate when done", "Short pulse when reply finishes"),
                 ]),
                 ui.card([
-                    ui.text("Агент", "titleMedium"),
+                    ui.text("Agent", "titleMedium"),
                     ui.switch(bool(self.get_setting("agent_mode", True)), switcher("agent_mode"),
-                              "Агентный режим", "shell, файлы, батарея, Wi-Fi, буфер…"),
+                              "Agent mode", "shell, files, battery, Wi-Fi, clipboard…"),
                     ui.switch(bool(self.get_setting("root_mode", False)), switcher("root_mode"),
-                              "Разрешить root", "нужен выданный root-доступ"),
+                              "Allow root", "requires granted root access"),
                     ui.switch(bool(self.get_setting("confirm", True)), switcher("confirm"),
-                              "Подтверждать действия", "рекомендуется оставить включённым"),
+                              "Confirm actions", "recommended to keep enabled"),
                 ]),
             ], padding=16, spacing=12, fill_max_size=True),
         )
