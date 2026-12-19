@@ -3,19 +3,19 @@ __name__ = "HTML & CSS Preview"
 __version__ = "1.1.0"
 __author__ = "ROCKET"
 __icon__ = "rounded:code"
-__description__ = "Предпросмотр HTML и CSS кода или файлов в реальном времени с прокруткой"
+__description__ = "Live preview for HTML and CSS code or files with scrolling"
 __permissions__ = ["files"]
 
 class HtmlCssPreviewPlugin(BasePlugin):
     def on_plugin_load(self):
         self.mode = "html"
-        self.html_code = "<h1>Привет, Dolphy!</h1>\n<p>Здесь можно тестировать длинный HTML и CSS код.</p>" + "".join([f"<p>Строка текста номер {i}</p>" for i in range(1, 20)])
+        self.html_code = "<h1>Hello, Dolphy!</h1>\n<p>You can test long HTML and CSS code here.</p>" + "".join([f"<p>Text line number {i}</p>" for i in range(1, 20)])
         self.css_code = "body { font-family: sans-serif; padding: 16px; background: #121212; color: #ffffff; }\nh1 { color: #ff8a00; }\np { margin: 8px 0; }"
         self.file_path = ""
         self.rendered_html = self.build_document()
         self.add_module(
             title="HTML / CSS Preview",
-            description="Проверка и рендер HTML/CSS кода и файлов",
+            description="Check and render HTML/CSS code and files",
             icon="rounded:code",
             screen="main",
             section="PLUGINS"
@@ -56,7 +56,7 @@ class HtmlCssPreviewPlugin(BasePlugin):
     def load_from_file(self):
         path = self.file_path.strip()
         if not path:
-            self.toast("Укажите путь к файлу")
+            self.toast("Enter a file path")
             return
         try:
             content = None
@@ -68,19 +68,19 @@ class HtmlCssPreviewPlugin(BasePlugin):
                     content = f.read()
             if path.lower().endswith(".css"):
                 self.css_code = str(content)
-                self.toast("CSS файл загружен")
+                self.toast("CSS file loaded")
             else:
                 if "<html" in str(content).lower() or "<!doctype" in str(content).lower():
                     self.rendered_html = str(content)
-                    self.toast("HTML файл загружен")
+                    self.toast("HTML file loaded")
                     self.refresh()
                     return
                 self.html_code = str(content)
-                self.toast("HTML файл загружен")
+                self.toast("HTML file loaded")
             self.rendered_html = self.build_document()
             self.refresh()
         except Exception as e:
-            self.toast(f"Ошибка чтения: {e}")
+            self.toast(f"Read error: {e}")
 
     def screen_main(self, ui, api, state):
         tab_index = {"html": 0, "css": 1, "file": 2}.get(self.mode, 0)
@@ -91,13 +91,13 @@ class HtmlCssPreviewPlugin(BasePlugin):
                 ui.text_field(
                     value=self.html_code,
                     on_change=self.on_html_change,
-                    label="HTML код",
+                    label="HTML code",
                     single_line=False,
                     fill_max_width=True
                 ),
                 ui.row([
-                    ui.button("Обновить", self.run_preview, style="filled"),
-                    ui.button("Очистить", self.clear_code, style="outlined")
+                    ui.button("Refresh", self.run_preview, style="filled"),
+                    ui.button("Clear", self.clear_code, style="outlined")
                 ], spacing=8)
             ]
         elif self.mode == "css":
@@ -105,13 +105,13 @@ class HtmlCssPreviewPlugin(BasePlugin):
                 ui.text_field(
                     value=self.css_code,
                     on_change=self.on_css_change,
-                    label="CSS стили",
+                    label="CSS styles",
                     single_line=False,
                     fill_max_width=True
                 ),
                 ui.row([
-                    ui.button("Обновить", self.run_preview, style="filled"),
-                    ui.button("Очистить", self.clear_code, style="outlined")
+                    ui.button("Refresh", self.run_preview, style="filled"),
+                    ui.button("Clear", self.clear_code, style="outlined")
                 ], spacing=8)
             ]
         else:
@@ -119,13 +119,13 @@ class HtmlCssPreviewPlugin(BasePlugin):
                 ui.text_field(
                     value=self.file_path,
                     on_change=self.on_path_change,
-                    label="Путь к .html или .css файлу (например /sdcard/index.html)",
+                    label="Path to .html or .css file (e.g. /sdcard/index.html)",
                     single_line=True,
                     fill_max_width=True
                 ),
                 ui.row([
-                    ui.button("Загрузить файл", self.load_from_file, style="filled"),
-                    ui.button("Очистить", self.clear_code, style="outlined")
+                    ui.button("Load file", self.load_from_file, style="filled"),
+                    ui.button("Clear", self.clear_code, style="outlined")
                 ], spacing=8)
             ]
 
@@ -136,11 +136,11 @@ class HtmlCssPreviewPlugin(BasePlugin):
             ],
             content=ui.lazy_column([
                 ui.card([
-                    ui.text("Предпросмотр сайта", "titleMedium"),
+                    ui.text("Website preview", "titleMedium"),
                     ui.spacer(height=8),
                     ui.webview(html=self.rendered_html, fill_max_size=True, height=420)
                 ], padding=12),
-                ui.tabs(["HTML", "CSS", "Файл"], selected=tab_index, on_select=self.on_mode_change),
+                ui.tabs(["HTML", "CSS", "File"], selected=tab_index, on_select=self.on_mode_change),
                 ui.card(editor_items, padding=12)
             ], padding=16, spacing=12)
         )
