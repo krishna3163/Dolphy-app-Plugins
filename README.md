@@ -6,7 +6,7 @@ This README lists the **45 catalog entries** currently published in [`index.json
 
 ## Plugin catalog
 
-Each entry includes a short summary, catalog version, and a direct `.dolphyplugin` install-file link where the file is available. Tap the link on Android to download/open the plugin file with Dolphy; no ZIP extraction is required.
+Each entry includes a short summary, catalog version, and a direct `.dolphyplugin` install-file link where the file is available. On Android, use the **Install .dolphyplugin** link in this table. These links use GitHub's download route with `?download=1`; do not use or share a `raw.githubusercontent.com` URL, because that URL may display the plugin source as text instead of prompting a download.
 
 | Plugin | Description | Version | Download |
 |---|---|---:|---|
@@ -60,8 +60,8 @@ Each entry includes a short summary, catalog version, and a direct `.dolphyplugi
 
 ## How to install a plugin
 
-1. On your Android device, tap **Install .dolphyplugin** beside the plugin you want.
-2. If prompted, choose **Dolphy** to open the downloaded `.dolphyplugin` file. If it downloads first, open it from Downloads and select Dolphy.
+1. On your Android device, tap **Install .dolphyplugin** beside the plugin you want in the table above (avoid copied `raw.githubusercontent.com` links).
+2. If the browser downloads the file, open it from Downloads and choose Dolphy. If your browser shows the file contents instead, return to this README and use the table's **Install .dolphyplugin** link with the download query; do not save the displayed source as a text file.
 3. Review the plugin name, author, version, description, and requested capabilities/permissions in Dolphy's preview.
 4. Tap **Install** inside Dolphy only if you trust the source and understand the permissions. Reopening the same plugin file can update an existing installation.
 
